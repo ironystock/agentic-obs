@@ -3,6 +3,7 @@ package obs
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"sync"
 	"time"
 
@@ -11,394 +12,459 @@ import (
 	"github.com/andreykaipov/goobs/api/events/subscriptions"
 )
 
-// Client wraps the OBS WebSocket client with connection management and state tracking.
+// ClientOptions configures a supervised single-instance OBS WebSocket client.
+type ClientOptions struct {
+	Instance        string
+	Host            string
+	Port            int
+	Scheme          string
+	Password        string
+	ResponseTimeout time.Duration
+	WriteTimeout    time.Duration
+	HealthInterval  time.Duration
+	InitialBackoff  time.Duration
+	MaxBackoff      time.Duration
+	Bus             *EventBus
+	Logger          *slog.Logger
+	// DialFunc allows injecting a custom dialer in tests.
+	DialFunc func(addr string, opts ...goobs.Option) (*goobs.Client, error)
+}
+
+// Client supervises one persistent OBS Studio WebSocket connection with
+// single-goroutine exponential backoff reconnect and race-free event streaming.
 type Client struct {
-	// Connection configuration
-	host     string
-	port     string
-	password string
+	opts   ClientOptions
+	logger *slog.Logger
+	bus    *EventBus
 
-	// OBS client instance
-	client *goobs.Client
+	mu       sync.RWMutex
+	conn     *goobs.Client
+	state    ConnectionState
+	lastErr  string
+	obsVer   string
+	wsVer    string
+	platform string
 
-	// Connection state
-	mu        sync.RWMutex
-	connected bool
-	reconnect bool // Whether to attempt auto-reconnect
-
-	// Event handlers
-	eventCallback EventCallback
-
-	// Context for managing lifecycle
-	ctx    context.Context
-	cancel context.CancelFunc
+	lifecycleMu sync.Mutex
+	running     bool
+	cancel      context.CancelFunc
+	wg          sync.WaitGroup
 }
 
-// ConnectionConfig holds the parameters needed to connect to OBS.
-type ConnectionConfig struct {
-	Host     string
-	Port     string
-	Password string
-}
+// Ensure *Client satisfies Controller at compile time.
+var _ Controller = (*Client)(nil)
 
-// EventCallback is the interface for handling OBS events and triggering MCP notifications.
-type EventCallback interface {
-	// Scene events
-	OnSceneCreated(sceneName string)
-	OnSceneRemoved(sceneName string)
-	OnCurrentProgramSceneChanged(sceneName string)
-
-	// Recording events
-	OnRecordingStarted()
-	OnRecordingStopped(outputPath string)
-	OnRecordingPaused()
-	OnRecordingResumed()
-	OnRecordingFileChanged(newOutputPath string)
-
-	// Streaming events
-	OnStreamingStarted()
-	OnStreamingStopped()
-
-	// Virtual camera events
-	OnVirtualCamStarted()
-	OnVirtualCamStopped()
-
-	// Replay buffer events
-	OnReplayBufferSaved(savedPath string)
-
-	// Input events
-	OnInputMuteChanged(inputName string, muted bool)
-
-	// Scene item events
-	OnSceneItemVisibilityChanged(sceneName string, sceneItemId int, visible bool)
-
-	// Transition events
-	OnTransitionStarted(transitionName string)
-
-	// Studio mode events
-	OnStudioModeChanged(enabled bool)
-}
-
-// NewClient creates a new OBS client with the specified connection configuration.
-// The client is not connected until Connect() is called.
-func NewClient(config ConnectionConfig) *Client {
-	ctx, cancel := context.WithCancel(context.Background())
+// NewClient constructs a supervised OBS client (does not dial until Start or ConnectOnce).
+func NewClient(opts ClientOptions) *Client {
+	if opts.Instance == "" {
+		opts.Instance = "default"
+	}
+	if opts.Host == "" {
+		opts.Host = "127.0.0.1"
+	}
+	if opts.Port <= 0 {
+		opts.Port = 4455
+	}
+	if opts.Scheme == "" {
+		opts.Scheme = "ws"
+	}
+	if opts.ResponseTimeout <= 0 {
+		opts.ResponseTimeout = 10 * time.Second
+	}
+	if opts.WriteTimeout <= 0 {
+		opts.WriteTimeout = 10 * time.Second
+	}
+	if opts.HealthInterval <= 0 {
+		opts.HealthInterval = 5 * time.Second
+	}
+	if opts.InitialBackoff <= 0 {
+		opts.InitialBackoff = 1 * time.Second
+	}
+	if opts.MaxBackoff <= 0 {
+		opts.MaxBackoff = 30 * time.Second
+	}
+	if opts.Bus == nil {
+		opts.Bus = NewEventBus()
+	}
+	if opts.Logger == nil {
+		opts.Logger = slog.Default()
+	}
+	if opts.DialFunc == nil {
+		opts.DialFunc = goobs.New
+	}
 
 	return &Client{
-		host:      config.Host,
-		port:      config.Port,
-		password:  config.Password,
-		connected: false,
-		reconnect: true,
-		ctx:       ctx,
-		cancel:    cancel,
+		opts:   opts,
+		logger: opts.Logger.With("component", "obs.client", "instance", opts.Instance),
+		bus:    opts.Bus,
+		state:  StateDisconnected,
 	}
 }
 
-// SetEventCallback registers a callback handler for OBS events.
-// This should be called before Connect() to ensure no events are missed.
-func (c *Client) SetEventCallback(callback EventCallback) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.eventCallback = callback
+// InstanceName returns this client's configured instance name.
+func (c *Client) InstanceName() string { return c.opts.Instance }
+
+// Start begins the single background connection supervisor goroutine.
+// Safe to call when OBS is not yet running; it reconnects automatically with backoff.
+func (c *Client) Start(parentCtx context.Context) error {
+	c.lifecycleMu.Lock()
+	defer c.lifecycleMu.Unlock()
+	if c.running {
+		return nil
+	}
+	ctx, cancel := context.WithCancel(parentCtx)
+	c.cancel = cancel
+	c.running = true
+
+	c.wg.Add(1)
+	go c.supervisorLoop(ctx)
+	return nil
 }
 
-// Connect establishes a connection to OBS WebSocket server.
-// Returns an error if the connection fails.
-func (c *Client) Connect() error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-
-	if c.connected {
-		return nil // Already connected
-	}
-
-	address := fmt.Sprintf("%s:%s", c.host, c.port)
-
-	var client *goobs.Client
-	var err error
-
-	// Build connection options - subscribe to event categories needed for automation
-	opts := []goobs.Option{
-		goobs.WithEventSubscriptions(
-			subscriptions.Scenes | // Scene creation, removal, and switching
-				subscriptions.Outputs | // Recording, Streaming, VirtualCam, ReplayBuffer
-				subscriptions.Inputs | // Audio mute/volume changes
-				subscriptions.SceneItems | // Source visibility changes
-				subscriptions.Transitions | // Scene transition events
-				subscriptions.Ui, // Studio mode changes
-		),
-	}
-
-	if c.password != "" {
-		opts = append(opts, goobs.WithPassword(c.password))
-	}
-
-	client, err = goobs.New(address, opts...)
+// ConnectOnce performs a single synchronous dial (useful for `agentic-obs doctor` and `setup`).
+func (c *Client) ConnectOnce(ctx context.Context) error {
+	conn, err := c.dial()
 	if err != nil {
-		return fmt.Errorf("OBS connection failed. Is OBS Studio running with WebSocket server enabled? Error: %w", err)
+		return err
 	}
-
-	c.client = client
-	c.connected = true
-
-	// Set up event subscriptions
-	if err := c.setupEventHandlers(); err != nil {
-		c.client.Disconnect()
-		c.client = nil
-		c.connected = false
-		return fmt.Errorf("failed to set up OBS event handlers: %w", err)
-	}
-
-	// Start auto-reconnect monitor if enabled
-	if c.reconnect {
-		go c.monitorConnection()
-	}
-
+	c.setConnected(conn)
 	return nil
 }
 
-// Disconnect closes the connection to OBS WebSocket server.
-func (c *Client) Disconnect() error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-
-	if !c.connected {
-		return nil // Already disconnected
+// Stop halts the supervisor goroutine and cleanly closes any active OBS connection.
+func (c *Client) Stop() error {
+	c.lifecycleMu.Lock()
+	if !c.running {
+		c.lifecycleMu.Unlock()
+		c.disconnectConn("")
+		return nil
 	}
+	cancel := c.cancel
+	c.running = false
+	c.lifecycleMu.Unlock()
 
-	c.reconnect = false // Disable auto-reconnect
-
-	if c.client != nil {
-		if err := c.client.Disconnect(); err != nil {
-			return fmt.Errorf("failed to disconnect from OBS: %w", err)
-		}
-		c.client = nil
-	}
-
-	c.connected = false
+	cancel()
+	c.disconnectConn("")
+	c.wg.Wait()
 	return nil
 }
 
-// Close performs a graceful shutdown of the client, disconnecting and cleaning up resources.
-func (c *Client) Close() error {
-	c.cancel() // Cancel context to stop background goroutines
-	return c.Disconnect()
+// State returns the current connection lifecycle state.
+func (c *Client) State() ConnectionState {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.state
 }
 
-// IsConnected returns true if the client is currently connected to OBS.
+// IsConnected reports whether an active OBS WebSocket session is established.
 func (c *Client) IsConnected() bool {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	return c.connected
+	return c.state == StateConnected && c.conn != nil
 }
 
-// GetConnectionStatus returns detailed connection status information.
-func (c *Client) GetConnectionStatus() (ConnectionStatus, error) {
+// ConnectionStatus returns a snapshot of connectivity and OBS version metadata.
+func (c *Client) ConnectionStatus(_ context.Context) ConnectionStatus {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-
-	status := ConnectionStatus{
-		Connected: c.connected,
-		Host:      c.host,
-		Port:      c.port,
+	return ConnectionStatus{
+		Instance:         c.opts.Instance,
+		State:            c.state,
+		Connected:        c.state == StateConnected && c.conn != nil,
+		Host:             c.opts.Host,
+		Port:             c.opts.Port,
+		OBSVersion:       c.obsVer,
+		WebSocketVersion: c.wsVer,
+		Platform:         c.platform,
+		LastError:        c.lastErr,
 	}
-
-	if !c.connected {
-		return status, nil
-	}
-
-	// Get OBS version and additional status info
-	versionResp, err := c.client.General.GetVersion()
-	if err != nil {
-		// Connection might be broken
-		return status, fmt.Errorf("failed to get OBS version (connection may be broken): %w", err)
-	}
-
-	status.OBSVersion = versionResp.ObsVersion
-	status.WebSocketVersion = versionResp.ObsWebSocketVersion
-	status.Platform = versionResp.Platform
-
-	return status, nil
 }
 
-// HealthCheck performs a lightweight health check by pinging OBS.
-// Returns nil if healthy, error if unhealthy.
-func (c *Client) HealthCheck() error {
-	c.mu.RLock()
-	client := c.client
-	connected := c.connected
-	c.mu.RUnlock()
+func (c *Client) supervisorLoop(ctx context.Context) {
+	defer c.wg.Done()
 
-	if !connected {
-		return fmt.Errorf("OBS client is not connected")
+	backoff := c.opts.InitialBackoff
+	firstAttempt := true
+
+	for {
+		if ctx.Err() != nil {
+			c.disconnectConn("")
+			return
+		}
+
+		if firstAttempt {
+			c.setState(StateConnecting, "")
+			firstAttempt = false
+		} else {
+			c.setState(StateReconnecting, "")
+		}
+
+		conn, err := c.dial()
+		if err != nil {
+			c.setState(StateDisconnected, err.Error())
+			c.logger.Debug("OBS dial failed; backing off", "addr", c.addr(), "backoff", backoff, "error", err)
+
+			timer := time.NewTimer(backoff)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return
+			case <-timer.C:
+			}
+			backoff = min(backoff*2, c.opts.MaxBackoff)
+			continue
+		}
+
+		// Connected: reset backoff and monitor session until disconnect or ctx cancel.
+		backoff = c.opts.InitialBackoff
+		c.setConnected(conn)
+		c.logger.Info("connected to OBS", "addr", c.addr())
+
+		c.runSession(ctx, conn)
+		c.disconnectConn("connection lost")
 	}
-
-	// Use GetVersion as a lightweight health check
-	_, err := client.General.GetVersion()
-	if err != nil {
-		return fmt.Errorf("OBS health check failed: %w", err)
-	}
-
-	return nil
 }
 
-// monitorConnection runs in the background and attempts to reconnect if the connection is lost.
-func (c *Client) monitorConnection() {
-	ticker := time.NewTicker(5 * time.Second)
+func (c *Client) runSession(ctx context.Context, conn *goobs.Client) {
+	eventsDone := make(chan struct{})
+	go func() {
+		defer close(eventsDone)
+		c.drainEvents(ctx, conn)
+	}()
+
+	ticker := time.NewTicker(c.opts.HealthInterval)
 	defer ticker.Stop()
 
 	for {
 		select {
-		case <-c.ctx.Done():
-			return // Client is shutting down
+		case <-ctx.Done():
+			_ = conn.Disconnect()
+			<-eventsDone
+			return
+		case <-eventsDone:
+			return
 		case <-ticker.C:
-			// Check if we need to reconnect
-			c.mu.RLock()
-			shouldReconnect := c.reconnect && !c.connected
-			c.mu.RUnlock()
-
-			if shouldReconnect {
-				// Attempt reconnection
-				if err := c.Connect(); err != nil {
-					// Log error but continue trying
-					// In production, you might want to use a proper logger here
-					fmt.Printf("Auto-reconnect failed: %v\n", err)
-				} else {
-					fmt.Println("Successfully reconnected to OBS")
-				}
-			} else {
-				// Perform health check on connected client
-				c.mu.RLock()
-				isConnected := c.connected
-				c.mu.RUnlock()
-
-				if isConnected {
-					if err := c.HealthCheck(); err != nil {
-						// Mark as disconnected so we can try to reconnect
-						c.mu.Lock()
-						c.connected = false
-						if c.client != nil {
-							c.client.Disconnect()
-							c.client = nil
-						}
-						c.mu.Unlock()
-						fmt.Printf("OBS connection lost: %v\n", err)
-					}
-				}
+			if _, err := conn.General.GetVersion(); err != nil {
+				c.logger.Warn("OBS health check failed", "error", err)
+				_ = conn.Disconnect()
+				<-eventsDone
+				return
 			}
 		}
 	}
 }
 
-// setupEventHandlers subscribes to relevant OBS events and sets up handlers.
-func (c *Client) setupEventHandlers() error {
-	// Events are subscribed to via WithEventSubscriptions option during client creation
-	// We just need to start listening for events
-	go c.handleEvents()
-
-	return nil
+func (c *Client) dial() (*goobs.Client, error) {
+	opts := []goobs.Option{
+		goobs.WithScheme(c.opts.Scheme),
+		goobs.WithResponseTimeoutDuration(c.opts.ResponseTimeout),
+		goobs.WithWriteTimeoutDuration(c.opts.WriteTimeout),
+		goobs.WithLogger(slogGoobsLogger{logger: c.logger}),
+		goobs.WithEventSubscriptions(
+			subscriptions.Scenes |
+				subscriptions.Outputs |
+				subscriptions.Inputs |
+				subscriptions.SceneItems |
+				subscriptions.Transitions |
+				subscriptions.Ui |
+				subscriptions.Canvases,
+		),
+	}
+	if c.opts.Password != "" {
+		opts = append(opts, goobs.WithPassword(c.opts.Password))
+	}
+	return c.opts.DialFunc(c.addr(), opts...)
 }
 
-// handleEvents processes incoming OBS events and dispatches to the callback.
-func (c *Client) handleEvents() {
-	for event := range c.client.IncomingEvents {
-		c.mu.RLock()
-		callback := c.eventCallback
-		c.mu.RUnlock()
+func (c *Client) addr() string {
+	return fmt.Sprintf("%s:%d", c.opts.Host, c.opts.Port)
+}
 
-		if callback == nil {
-			continue // No callback registered
-		}
+func (c *Client) setConnected(conn *goobs.Client) {
+	var obsVer, wsVer, platform string
+	if resp, err := conn.General.GetVersion(); err == nil && resp != nil {
+		obsVer = resp.ObsVersion
+		wsVer = resp.ObsWebSocketVersion
+		platform = resp.Platform
+	}
 
-		// Dispatch based on event type
-		switch e := event.(type) {
-		// Scene events
-		case *events.SceneCreated:
-			callback.OnSceneCreated(e.SceneName)
+	c.mu.Lock()
+	c.conn = conn
+	c.state = StateConnected
+	c.lastErr = ""
+	c.obsVer = obsVer
+	c.wsVer = wsVer
+	c.platform = platform
+	c.mu.Unlock()
 
-		case *events.SceneRemoved:
-			callback.OnSceneRemoved(e.SceneName)
+	c.bus.Publish(Event{
+		Instance: c.opts.Instance,
+		Type:     EventConnectionStateChanged,
+		Data: map[string]any{
+			"state":             string(StateConnected),
+			"connected":         true,
+			"obs_version":       obsVer,
+			"websocket_version": wsVer,
+			"platform":          platform,
+		},
+	})
+}
 
-		case *events.CurrentProgramSceneChanged:
-			callback.OnCurrentProgramSceneChanged(e.SceneName)
+func (c *Client) disconnectConn(reason string) {
+	c.mu.Lock()
+	conn := c.conn
+	prev := c.state
+	c.conn = nil
+	c.state = StateDisconnected
+	if reason != "" {
+		c.lastErr = reason
+	}
+	c.mu.Unlock()
 
-		// Recording events
-		case *events.RecordStateChanged:
-			switch {
-			case e.OutputActive && e.OutputState == "OBS_WEBSOCKET_OUTPUT_STARTED":
-				callback.OnRecordingStarted()
-			case !e.OutputActive && e.OutputState == "OBS_WEBSOCKET_OUTPUT_STOPPED":
-				callback.OnRecordingStopped(e.OutputPath)
-			case e.OutputState == "OBS_WEBSOCKET_OUTPUT_PAUSED":
-				callback.OnRecordingPaused()
-			case e.OutputState == "OBS_WEBSOCKET_OUTPUT_RESUMED":
-				callback.OnRecordingResumed()
-			}
-
-		case *events.RecordFileChanged:
-			callback.OnRecordingFileChanged(e.NewOutputPath)
-
-		// Streaming events
-		case *events.StreamStateChanged:
-			if e.OutputActive && e.OutputState == "OBS_WEBSOCKET_OUTPUT_STARTED" {
-				callback.OnStreamingStarted()
-			} else if !e.OutputActive && e.OutputState == "OBS_WEBSOCKET_OUTPUT_STOPPED" {
-				callback.OnStreamingStopped()
-			}
-
-		// Virtual camera events
-		case *events.VirtualcamStateChanged:
-			if e.OutputActive && e.OutputState == "OBS_WEBSOCKET_OUTPUT_STARTED" {
-				callback.OnVirtualCamStarted()
-			} else if !e.OutputActive && e.OutputState == "OBS_WEBSOCKET_OUTPUT_STOPPED" {
-				callback.OnVirtualCamStopped()
-			}
-
-		// Replay buffer events
-		case *events.ReplayBufferSaved:
-			callback.OnReplayBufferSaved(e.SavedReplayPath)
-
-		// Input events
-		case *events.InputMuteStateChanged:
-			callback.OnInputMuteChanged(e.InputName, e.InputMuted)
-
-		// Scene item events
-		case *events.SceneItemEnableStateChanged:
-			callback.OnSceneItemVisibilityChanged(e.SceneName, int(e.SceneItemId), e.SceneItemEnabled)
-
-		// Transition events
-		case *events.SceneTransitionStarted:
-			callback.OnTransitionStarted(e.TransitionName)
-
-		// Studio mode events
-		case *events.StudioModeStateChanged:
-			callback.OnStudioModeChanged(e.StudioModeEnabled)
-
-		default:
-			// Ignore other events
-		}
+	if conn != nil {
+		_ = conn.Disconnect()
+	}
+	if prev != StateDisconnected {
+		c.bus.Publish(Event{
+			Instance: c.opts.Instance,
+			Type:     EventConnectionStateChanged,
+			Data: map[string]any{
+				"state":     string(StateDisconnected),
+				"connected": false,
+				"error":     reason,
+			},
+		})
 	}
 }
 
-// getClient is a helper that returns the client if connected, or an error if not.
-func (c *Client) getClient() (*goobs.Client, error) {
+func (c *Client) setState(state ConnectionState, lastErr string) {
+	c.mu.Lock()
+	prev := c.state
+	c.state = state
+	c.lastErr = lastErr
+	c.mu.Unlock()
+
+	if prev != state {
+		c.bus.Publish(Event{
+			Instance: c.opts.Instance,
+			Type:     EventConnectionStateChanged,
+			Data: map[string]any{
+				"state":     string(state),
+				"connected": state == StateConnected,
+				"error":     lastErr,
+			},
+		})
+	}
+}
+
+func (c *Client) connectedClient() (*goobs.Client, error) {
 	c.mu.RLock()
-	defer c.mu.RUnlock()
-
-	if !c.connected || c.client == nil {
-		return nil, fmt.Errorf("not connected to OBS. Call Connect() first")
+	conn := c.conn
+	connected := c.state == StateConnected && conn != nil
+	c.mu.RUnlock()
+	if !connected {
+		return nil, fmt.Errorf("OBS instance %q is not connected (state=%s)", c.opts.Instance, c.State())
 	}
-
-	return c.client, nil
+	return conn, nil
 }
 
-// ConnectionStatus holds detailed information about the OBS connection.
-type ConnectionStatus struct {
-	Connected        bool   `json:"connected"`
-	Host             string `json:"host"`
-	Port             string `json:"port"`
-	OBSVersion       string `json:"obs_version,omitempty"`
-	WebSocketVersion string `json:"websocket_version,omitempty"`
-	Platform         string `json:"platform,omitempty"`
+// drainEvents reads directly from the concrete conn instance (never touching c.conn unsynchronized).
+func (c *Client) drainEvents(ctx context.Context, conn *goobs.Client) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case raw, ok := <-conn.IncomingEvents:
+			if !ok {
+				return
+			}
+			c.dispatchOBSEvent(raw)
+		}
+	}
+}
+
+func (c *Client) dispatchOBSEvent(raw any) {
+	publish := func(evType EventType, data map[string]any) {
+		c.bus.Publish(Event{
+			Instance: c.opts.Instance,
+			Type:     evType,
+			Data:     data,
+		})
+	}
+
+	switch e := raw.(type) {
+	case *events.SceneCreated:
+		publish(EventSceneCreated, map[string]any{"scene_name": e.SceneName})
+	case *events.SceneRemoved:
+		publish(EventSceneRemoved, map[string]any{"scene_name": e.SceneName})
+	case *events.CurrentProgramSceneChanged:
+		publish(EventSceneChanged, map[string]any{"scene_name": e.SceneName})
+	case *events.CurrentPreviewSceneChanged:
+		publish(EventPreviewSceneChanged, map[string]any{"scene_name": e.SceneName})
+	case *events.RecordStateChanged:
+		switch {
+		case e.OutputActive && e.OutputState == "OBS_WEBSOCKET_OUTPUT_STARTED":
+			publish(EventRecordingStarted, map[string]any{})
+		case !e.OutputActive && e.OutputState == "OBS_WEBSOCKET_OUTPUT_STOPPED":
+			publish(EventRecordingStopped, map[string]any{"output_path": e.OutputPath})
+		case e.OutputState == "OBS_WEBSOCKET_OUTPUT_PAUSED":
+			publish(EventRecordingPaused, map[string]any{})
+		case e.OutputState == "OBS_WEBSOCKET_OUTPUT_RESUMED":
+			publish(EventRecordingResumed, map[string]any{})
+		}
+	case *events.RecordFileChanged:
+		publish(EventRecordingFileChanged, map[string]any{"new_output_path": e.NewOutputPath})
+	case *events.StreamStateChanged:
+		if e.OutputActive && e.OutputState == "OBS_WEBSOCKET_OUTPUT_STARTED" {
+			publish(EventStreamingStarted, map[string]any{})
+		} else if !e.OutputActive && e.OutputState == "OBS_WEBSOCKET_OUTPUT_STOPPED" {
+			publish(EventStreamingStopped, map[string]any{})
+		}
+	case *events.VirtualcamStateChanged:
+		if e.OutputActive && e.OutputState == "OBS_WEBSOCKET_OUTPUT_STARTED" {
+			publish(EventVirtualCamStarted, map[string]any{})
+		} else if !e.OutputActive && e.OutputState == "OBS_WEBSOCKET_OUTPUT_STOPPED" {
+			publish(EventVirtualCamStopped, map[string]any{})
+		}
+	case *events.ReplayBufferSaved:
+		publish(EventReplayBufferSaved, map[string]any{"saved_path": e.SavedReplayPath})
+	case *events.InputMuteStateChanged:
+		publish(EventInputMuteChanged, map[string]any{"input_name": e.InputName, "muted": e.InputMuted})
+	case *events.InputVolumeChanged:
+		publish(EventInputVolumeChanged, map[string]any{
+			"input_name":     e.InputName,
+			"volume_mul":     e.InputVolumeMul,
+			"volume_db":      e.InputVolumeDb,
+			"volume_percent": DBToSliderPercent(e.InputVolumeMul, e.InputVolumeDb),
+		})
+	case *events.SceneItemEnableStateChanged:
+		publish(EventSourceVisibilityChanged, map[string]any{
+			"scene_name":    e.SceneName,
+			"scene_item_id": int(e.SceneItemId),
+			"visible":       e.SceneItemEnabled,
+		})
+	case *events.SceneTransitionStarted:
+		publish(EventTransitionStarted, map[string]any{"transition_name": e.TransitionName})
+	case *events.StudioModeStateChanged:
+		publish(EventStudioModeChanged, map[string]any{"enabled": e.StudioModeEnabled})
+	case *events.CanvasCreated:
+		publish(EventCanvasCreated, map[string]any{"canvas_name": e.CanvasName, "canvas_uuid": e.CanvasUuid})
+	case *events.CanvasRemoved:
+		publish(EventCanvasRemoved, map[string]any{"canvas_name": e.CanvasName, "canvas_uuid": e.CanvasUuid})
+	case *events.CanvasNameChanged:
+		publish(EventCanvasNameChanged, map[string]any{
+			"canvas_name":     e.CanvasName,
+			"old_canvas_name": e.OldCanvasName,
+			"canvas_uuid":     e.CanvasUuid,
+		})
+	}
+}
+
+// slogGoobsLogger bridges goobs internal logs to slog (never writing to stdout).
+type slogGoobsLogger struct {
+	logger *slog.Logger
+}
+
+func (l slogGoobsLogger) Printf(format string, v ...any) {
+	l.logger.Debug(fmt.Sprintf(format, v...))
 }

@@ -4,336 +4,232 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"strings"
 	"time"
 )
 
-// ScreenshotSource represents a configured screenshot capture source.
-// Sources define which OBS scene/source to capture and at what interval.
+// ScreenshotSource defines a periodic visual monitoring capture target.
 type ScreenshotSource struct {
 	ID          int64     `json:"id"`
-	Name        string    `json:"name"`         // User-friendly unique name
-	SourceName  string    `json:"source_name"`  // OBS scene or source name to capture
-	CadenceMs   int       `json:"cadence_ms"`   // Capture interval in milliseconds
-	ImageFormat string    `json:"image_format"` // "png" or "jpg"
-	ImageWidth  int       `json:"image_width"`  // Optional resize width (0 = original)
-	ImageHeight int       `json:"image_height"` // Optional resize height (0 = original)
-	Quality     int       `json:"quality"`      // Compression quality 0-100
-	Enabled     bool      `json:"enabled"`      // Whether capture is active
+	Instance    string    `json:"instance"`
+	Name        string    `json:"name"`
+	SourceName  string    `json:"source_name"`
+	CadenceMs   int       `json:"cadence_ms"`
+	ImageFormat string    `json:"image_format"` // png, jpg, webp
+	ImageWidth  int       `json:"image_width"`
+	ImageHeight int       `json:"image_height"`
+	Quality     int       `json:"quality"`
+	Enabled     bool      `json:"enabled"`
 	CreatedAt   time.Time `json:"created_at"`
 	UpdatedAt   time.Time `json:"updated_at"`
 }
 
-// Screenshot represents a captured screenshot image.
+// Screenshot holds raw binary image bytes (not base64) for a captured frame.
 type Screenshot struct {
 	ID         int64     `json:"id"`
-	SourceID   int64     `json:"source_id"`  // FK to ScreenshotSource
-	ImageData  string    `json:"image_data"` // Base64-encoded image data
-	MimeType   string    `json:"mime_type"`  // "image/png" or "image/jpeg"
-	CapturedAt time.Time `json:"captured_at"`
+	SourceID   int64     `json:"source_id"`
+	ImageData  []byte    `json:"-"`
+	MimeType   string    `json:"mime_type"`
 	SizeBytes  int       `json:"size_bytes"`
+	CapturedAt time.Time `json:"captured_at"`
 }
 
-// CreateScreenshotSource creates a new screenshot source in the database.
-// Returns the ID of the newly created source.
-func (db *DB) CreateScreenshotSource(ctx context.Context, source ScreenshotSource) (int64, error) {
+// CreateScreenshotSource creates a new screenshot monitoring source.
+func (db *DB) CreateScreenshotSource(ctx context.Context, src ScreenshotSource) (int64, error) {
 	db.mu.RLock()
 	defer db.mu.RUnlock()
 
-	// Set defaults
-	if source.CadenceMs <= 0 {
-		source.CadenceMs = 5000
+	src.Instance = defaultInstance(src.Instance)
+	if src.CadenceMs <= 0 {
+		src.CadenceMs = 5000
 	}
-	if source.ImageFormat == "" {
-		source.ImageFormat = "png"
+	if src.ImageFormat == "" {
+		src.ImageFormat = "png"
 	}
-	if source.Quality <= 0 {
-		source.Quality = 80
+	if src.Quality <= 0 {
+		src.Quality = 80
 	}
 
-	result, err := db.conn.ExecContext(ctx, `
-		INSERT INTO screenshot_sources (name, source_name, cadence_ms, image_format, image_width, image_height, quality, enabled, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
-	`, source.Name, source.SourceName, source.CadenceMs, source.ImageFormat, source.ImageWidth, source.ImageHeight, source.Quality, source.Enabled)
+	enabled := 0
+	if src.Enabled {
+		enabled = 1
+	}
 
+	res, err := db.conn.ExecContext(ctx, `
+		INSERT INTO screenshot_sources
+			(instance, name, source_name, cadence_ms, image_format, image_width, image_height, quality, enabled, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+	`, src.Instance, src.Name, src.SourceName, src.CadenceMs, src.ImageFormat, src.ImageWidth, src.ImageHeight, src.Quality, enabled)
 	if err != nil {
-		// Check for unique constraint violation
-		if err.Error() == "UNIQUE constraint failed: screenshot_sources.name" {
-			return 0, fmt.Errorf("screenshot source with name '%s' already exists", source.Name)
+		if strings.Contains(err.Error(), "UNIQUE constraint failed") {
+			return 0, fmt.Errorf("screenshot source %q already exists on instance %q", src.Name, src.Instance)
 		}
-		return 0, fmt.Errorf("failed to create screenshot source: %w", err)
+		return 0, fmt.Errorf("create screenshot source: %w", err)
 	}
-
-	id, err := result.LastInsertId()
-	if err != nil {
-		return 0, fmt.Errorf("failed to get inserted source ID: %w", err)
-	}
-
-	return id, nil
+	return res.LastInsertId()
 }
 
-// GetScreenshotSource retrieves a screenshot source by ID.
-func (db *DB) GetScreenshotSource(ctx context.Context, id int64) (*ScreenshotSource, error) {
+// GetScreenshotSourceByName loads a screenshot source by instance and name.
+func (db *DB) GetScreenshotSourceByName(ctx context.Context, instance, name string) (*ScreenshotSource, error) {
 	db.mu.RLock()
 	defer db.mu.RUnlock()
 
-	var source ScreenshotSource
+	instance = defaultInstance(instance)
+	var s ScreenshotSource
+	var enabled int
 	var createdAt, updatedAt string
-	var imageWidth, imageHeight sql.NullInt64
-
 	err := db.conn.QueryRowContext(ctx, `
-		SELECT id, name, source_name, cadence_ms, image_format, image_width, image_height, quality, enabled, created_at, updated_at
-		FROM screenshot_sources
-		WHERE id = ?
-	`, id).Scan(&source.ID, &source.Name, &source.SourceName, &source.CadenceMs, &source.ImageFormat,
-		&imageWidth, &imageHeight, &source.Quality, &source.Enabled, &createdAt, &updatedAt)
-
+		SELECT id, instance, name, source_name, cadence_ms, image_format, image_width, image_height, quality, enabled, created_at, updated_at
+		FROM screenshot_sources WHERE instance = ? AND name = ?
+	`, instance, name).Scan(&s.ID, &s.Instance, &s.Name, &s.SourceName, &s.CadenceMs, &s.ImageFormat, &s.ImageWidth, &s.ImageHeight, &s.Quality, &enabled, &createdAt, &updatedAt)
 	if err == sql.ErrNoRows {
-		return nil, fmt.Errorf("screenshot source with ID %d not found", id)
-	} else if err != nil {
-		return nil, fmt.Errorf("failed to get screenshot source with ID %d: %w", id, err)
+		return nil, fmt.Errorf("screenshot source %q not found on instance %q", name, instance)
 	}
-
-	// Handle nullable width/height
-	if imageWidth.Valid {
-		source.ImageWidth = int(imageWidth.Int64)
-	}
-	if imageHeight.Valid {
-		source.ImageHeight = int(imageHeight.Int64)
-	}
-
-	// Parse timestamps
-	source.CreatedAt, _ = parseTimestamp(createdAt)
-	source.UpdatedAt, _ = parseTimestamp(updatedAt)
-
-	return &source, nil
-}
-
-// GetScreenshotSourceByName retrieves a screenshot source by name.
-func (db *DB) GetScreenshotSourceByName(ctx context.Context, name string) (*ScreenshotSource, error) {
-	db.mu.RLock()
-	defer db.mu.RUnlock()
-
-	var source ScreenshotSource
-	var createdAt, updatedAt string
-	var imageWidth, imageHeight sql.NullInt64
-
-	err := db.conn.QueryRowContext(ctx, `
-		SELECT id, name, source_name, cadence_ms, image_format, image_width, image_height, quality, enabled, created_at, updated_at
-		FROM screenshot_sources
-		WHERE name = ?
-	`, name).Scan(&source.ID, &source.Name, &source.SourceName, &source.CadenceMs, &source.ImageFormat,
-		&imageWidth, &imageHeight, &source.Quality, &source.Enabled, &createdAt, &updatedAt)
-
-	if err == sql.ErrNoRows {
-		return nil, fmt.Errorf("screenshot source '%s' not found", name)
-	} else if err != nil {
-		return nil, fmt.Errorf("failed to get screenshot source '%s': %w", name, err)
-	}
-
-	// Handle nullable width/height
-	if imageWidth.Valid {
-		source.ImageWidth = int(imageWidth.Int64)
-	}
-	if imageHeight.Valid {
-		source.ImageHeight = int(imageHeight.Int64)
-	}
-
-	// Parse timestamps
-	source.CreatedAt, _ = parseTimestamp(createdAt)
-	source.UpdatedAt, _ = parseTimestamp(updatedAt)
-
-	return &source, nil
-}
-
-// ListScreenshotSources retrieves all screenshot sources.
-func (db *DB) ListScreenshotSources(ctx context.Context) ([]*ScreenshotSource, error) {
-	db.mu.RLock()
-	defer db.mu.RUnlock()
-
-	rows, err := db.conn.QueryContext(ctx, `
-		SELECT id, name, source_name, cadence_ms, image_format, image_width, image_height, quality, enabled, created_at, updated_at
-		FROM screenshot_sources
-		ORDER BY created_at DESC
-	`)
 	if err != nil {
-		return nil, fmt.Errorf("failed to list screenshot sources: %w", err)
+		return nil, fmt.Errorf("get screenshot source: %w", err)
+	}
+	s.Enabled = enabled == 1
+	s.CreatedAt = parseTimestamp(createdAt)
+	s.UpdatedAt = parseTimestamp(updatedAt)
+	return &s, nil
+}
+
+// ListScreenshotSources returns screenshot sources optionally filtered by instance.
+func (db *DB) ListScreenshotSources(ctx context.Context, instance string) ([]*ScreenshotSource, error) {
+	db.mu.RLock()
+	defer db.mu.RUnlock()
+
+	var rows *sql.Rows
+	var err error
+	if instance != "" {
+		rows, err = db.conn.QueryContext(ctx, `
+			SELECT id, instance, name, source_name, cadence_ms, image_format, image_width, image_height, quality, enabled, created_at, updated_at
+			FROM screenshot_sources WHERE instance = ? ORDER BY created_at DESC, id DESC
+		`, instance)
+	} else {
+		rows, err = db.conn.QueryContext(ctx, `
+			SELECT id, instance, name, source_name, cadence_ms, image_format, image_width, image_height, quality, enabled, created_at, updated_at
+			FROM screenshot_sources ORDER BY created_at DESC, id DESC
+		`)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("list screenshot sources: %w", err)
 	}
 	defer rows.Close()
 
-	var sources []*ScreenshotSource
+	var out []*ScreenshotSource
 	for rows.Next() {
-		var source ScreenshotSource
+		var s ScreenshotSource
+		var enabled int
 		var createdAt, updatedAt string
-		var imageWidth, imageHeight sql.NullInt64
-
-		if err := rows.Scan(&source.ID, &source.Name, &source.SourceName, &source.CadenceMs, &source.ImageFormat,
-			&imageWidth, &imageHeight, &source.Quality, &source.Enabled, &createdAt, &updatedAt); err != nil {
-			return nil, fmt.Errorf("failed to scan screenshot source row: %w", err)
+		if err := rows.Scan(&s.ID, &s.Instance, &s.Name, &s.SourceName, &s.CadenceMs, &s.ImageFormat, &s.ImageWidth, &s.ImageHeight, &s.Quality, &enabled, &createdAt, &updatedAt); err != nil {
+			return nil, fmt.Errorf("scan screenshot source: %w", err)
 		}
-
-		// Handle nullable width/height
-		if imageWidth.Valid {
-			source.ImageWidth = int(imageWidth.Int64)
-		}
-		if imageHeight.Valid {
-			source.ImageHeight = int(imageHeight.Int64)
-		}
-
-		// Parse timestamps
-		source.CreatedAt, _ = parseTimestamp(createdAt)
-		source.UpdatedAt, _ = parseTimestamp(updatedAt)
-
-		sources = append(sources, &source)
+		s.Enabled = enabled == 1
+		s.CreatedAt = parseTimestamp(createdAt)
+		s.UpdatedAt = parseTimestamp(updatedAt)
+		out = append(out, &s)
 	}
-
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("error iterating screenshot sources: %w", err)
-	}
-
-	return sources, nil
+	return out, rows.Err()
 }
 
-// UpdateScreenshotSource updates an existing screenshot source.
-func (db *DB) UpdateScreenshotSource(ctx context.Context, source ScreenshotSource) error {
+// UpdateScreenshotSource updates mutable fields of a screenshot source.
+func (db *DB) UpdateScreenshotSource(ctx context.Context, src ScreenshotSource) error {
 	db.mu.RLock()
 	defer db.mu.RUnlock()
 
-	result, err := db.conn.ExecContext(ctx, `
+	enabled := 0
+	if src.Enabled {
+		enabled = 1
+	}
+	res, err := db.conn.ExecContext(ctx, `
 		UPDATE screenshot_sources
 		SET source_name = ?, cadence_ms = ?, image_format = ?, image_width = ?, image_height = ?, quality = ?, enabled = ?, updated_at = CURRENT_TIMESTAMP
 		WHERE id = ?
-	`, source.SourceName, source.CadenceMs, source.ImageFormat, source.ImageWidth, source.ImageHeight, source.Quality, source.Enabled, source.ID)
-
+	`, src.SourceName, src.CadenceMs, src.ImageFormat, src.ImageWidth, src.ImageHeight, src.Quality, enabled, src.ID)
 	if err != nil {
-		return fmt.Errorf("failed to update screenshot source: %w", err)
+		return fmt.Errorf("update screenshot source: %w", err)
 	}
-
-	rowsAffected, err := result.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("failed to get rows affected: %w", err)
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return fmt.Errorf("screenshot source id %d not found", src.ID)
 	}
-
-	if rowsAffected == 0 {
-		return fmt.Errorf("screenshot source with ID %d not found", source.ID)
-	}
-
 	return nil
 }
 
-// DeleteScreenshotSource deletes a screenshot source and all its screenshots (via CASCADE).
+// DeleteScreenshotSource deletes a screenshot source and cascades its stored frames.
 func (db *DB) DeleteScreenshotSource(ctx context.Context, id int64) error {
 	db.mu.RLock()
 	defer db.mu.RUnlock()
 
-	result, err := db.conn.ExecContext(ctx, `DELETE FROM screenshot_sources WHERE id = ?`, id)
+	res, err := db.conn.ExecContext(ctx, `DELETE FROM screenshot_sources WHERE id = ?`, id)
 	if err != nil {
-		return fmt.Errorf("failed to delete screenshot source: %w", err)
+		return fmt.Errorf("delete screenshot source: %w", err)
 	}
-
-	rowsAffected, err := result.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("failed to get rows affected: %w", err)
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return fmt.Errorf("screenshot source id %d not found", id)
 	}
-
-	if rowsAffected == 0 {
-		return fmt.Errorf("screenshot source with ID %d not found", id)
-	}
-
 	return nil
 }
 
-// SaveScreenshot saves a captured screenshot to the database.
-// Returns the ID of the newly created screenshot.
-func (db *DB) SaveScreenshot(ctx context.Context, screenshot Screenshot) (int64, error) {
+// SaveScreenshot stores raw binary image bytes.
+func (db *DB) SaveScreenshot(ctx context.Context, shot Screenshot) (int64, error) {
 	db.mu.RLock()
 	defer db.mu.RUnlock()
 
-	result, err := db.conn.ExecContext(ctx, `
-		INSERT INTO screenshots (source_id, image_data, mime_type, captured_at, size_bytes)
-		VALUES (?, ?, ?, CURRENT_TIMESTAMP, ?)
-	`, screenshot.SourceID, screenshot.ImageData, screenshot.MimeType, screenshot.SizeBytes)
-
-	if err != nil {
-		return 0, fmt.Errorf("failed to save screenshot: %w", err)
+	size := shot.SizeBytes
+	if size == 0 {
+		size = len(shot.ImageData)
 	}
-
-	id, err := result.LastInsertId()
+	res, err := db.conn.ExecContext(ctx, `
+		INSERT INTO screenshots (source_id, image_data, mime_type, size_bytes, captured_at)
+		VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
+	`, shot.SourceID, shot.ImageData, shot.MimeType, size)
 	if err != nil {
-		return 0, fmt.Errorf("failed to get inserted screenshot ID: %w", err)
+		return 0, fmt.Errorf("save screenshot: %w", err)
 	}
-
-	return id, nil
+	return res.LastInsertId()
 }
 
-// GetLatestScreenshot retrieves the most recent screenshot for a source.
+// GetLatestScreenshot returns the most recent captured binary frame for a source.
 func (db *DB) GetLatestScreenshot(ctx context.Context, sourceID int64) (*Screenshot, error) {
 	db.mu.RLock()
 	defer db.mu.RUnlock()
 
-	var screenshot Screenshot
+	var s Screenshot
 	var capturedAt string
-
 	err := db.conn.QueryRowContext(ctx, `
-		SELECT id, source_id, image_data, mime_type, captured_at, size_bytes
-		FROM screenshots
-		WHERE source_id = ?
-		ORDER BY captured_at DESC
-		LIMIT 1
-	`, sourceID).Scan(&screenshot.ID, &screenshot.SourceID, &screenshot.ImageData, &screenshot.MimeType, &capturedAt, &screenshot.SizeBytes)
-
+		SELECT id, source_id, image_data, mime_type, size_bytes, captured_at
+		FROM screenshots WHERE source_id = ?
+		ORDER BY captured_at DESC, id DESC LIMIT 1
+	`, sourceID).Scan(&s.ID, &s.SourceID, &s.ImageData, &s.MimeType, &s.SizeBytes, &capturedAt)
 	if err == sql.ErrNoRows {
-		return nil, fmt.Errorf("no screenshots found for source ID %d", sourceID)
-	} else if err != nil {
-		return nil, fmt.Errorf("failed to get latest screenshot for source ID %d: %w", sourceID, err)
+		return nil, fmt.Errorf("no screenshots found for source id %d", sourceID)
 	}
-
-	screenshot.CapturedAt, _ = parseTimestamp(capturedAt)
-
-	return &screenshot, nil
+	if err != nil {
+		return nil, fmt.Errorf("get latest screenshot: %w", err)
+	}
+	s.CapturedAt = parseTimestamp(capturedAt)
+	return &s, nil
 }
 
-// DeleteOldScreenshots deletes old screenshots, keeping only the most recent keepCount.
-// Returns the number of deleted screenshots.
+// DeleteOldScreenshots prunes older frames beyond keepCount for a source.
 func (db *DB) DeleteOldScreenshots(ctx context.Context, sourceID int64, keepCount int) (int64, error) {
 	db.mu.RLock()
 	defer db.mu.RUnlock()
 
-	// Delete screenshots older than the Nth most recent
-	result, err := db.conn.ExecContext(ctx, `
+	res, err := db.conn.ExecContext(ctx, `
 		DELETE FROM screenshots
 		WHERE source_id = ? AND id NOT IN (
 			SELECT id FROM screenshots
 			WHERE source_id = ?
-			ORDER BY captured_at DESC
+			ORDER BY captured_at DESC, id DESC
 			LIMIT ?
 		)
 	`, sourceID, sourceID, keepCount)
-
 	if err != nil {
-		return 0, fmt.Errorf("failed to delete old screenshots: %w", err)
+		return 0, fmt.Errorf("prune screenshots: %w", err)
 	}
-
-	rowsDeleted, err := result.RowsAffected()
-	if err != nil {
-		return 0, fmt.Errorf("failed to get rows deleted: %w", err)
-	}
-
-	return rowsDeleted, nil
-}
-
-// CountScreenshots returns the number of screenshots for a source.
-func (db *DB) CountScreenshots(ctx context.Context, sourceID int64) (int64, error) {
-	db.mu.RLock()
-	defer db.mu.RUnlock()
-
-	var count int64
-	err := db.conn.QueryRowContext(ctx, `
-		SELECT COUNT(*) FROM screenshots WHERE source_id = ?
-	`, sourceID).Scan(&count)
-
-	if err != nil {
-		return 0, fmt.Errorf("failed to count screenshots: %w", err)
-	}
-
-	return count, nil
+	return res.RowsAffected()
 }
