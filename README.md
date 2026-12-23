@@ -1,47 +1,31 @@
-# agentic-obs v2
+<img src="design/brand/tally/banner.jpg" width="100%" alt="agentic-obs — Your agent on the switcher.">
 
-**AI Broadcast Controller for OBS Studio** — a clean-room v2.0 server built on **Go 1.27**, **MCP `2026-07-28`**, **`goobs v1.11` (obs-websocket v5.7+ / OBS 30–33+)**, **Hybrid Direct + Pure-Go Code Mode**, **embedded MCP Apps (`@modelcontextprotocol/ext-apps`)**, **Charm v2 TUI**, and a **Vite/React Broadcast Control Room**.
+# Run OBS Studio from a prompt
 
-## Highlights
+**agentic-obs** connects your AI client to OBS Studio through a local Model Context Protocol (MCP) server. Use it on a single laptop or control a streaming PC from your gaming rig.
 
-- **Bleeding-Edge MCP `2026-07-28` (`go-sdk v1.9.1`)**:
-  - **Dual Transport**: `stdio` and **Streamable HTTP (`/mcp`)** (stateful or `--stateless`), plus static discovery at `/.well-known/mcp/server-card.json`.
-  - **MCP Apps (`io.modelcontextprotocol/ui`)**: 4 self-contained single-file React 19 + Tailwind v4 widgets (`status-dashboard`, `scene-preview`, `audio-mixer`, `screenshot-gallery`) served as `text/html;profile=mcp-app` and bound via `_meta.ui.resourceUri` (zero deprecated `mcpui-go`).
-  - **Skills over MCP (`io.modelcontextprotocol/skills`, SEP-2640)**: 5 embedded OBS workflow skills served natively via `skills/list` (with SHA-256 manifests) and `skill://<name>/SKILL.md` resources.
-  - **Durable Tasks (`io.modelcontextprotocol/tasks`, SEP-2663)**: SQLite-backed long-running automation tasks (`tasks/get`, `tasks/list`, `tasks/cancel`).
-  - **SEP-2322 Multi Round-Trip Form & URL Elicitation**: Destructive broadcast ops elicit confirmation across both Direct Tools and Code Mode; disconnected OBS credentials route to local `/setup` straight into the OS keyring (passwords never touch the LLM).
-  - **Resource Subscriptions, Completions, Tool Annotations, Brand Icons, & Typed Output Schemas**.
-- **Hybrid Tool Surface (`--tool-profile hybrid|code|direct`)**:
-  - **14 tools** by default: 10 curated domain tools + 2 **Code Mode** tools (`obs_search` + `obs_execute` running a pure-Go `goja` sandbox over 100% of ~140+ auto-discovered obs-websocket v5.7+ requests) + 2 meta tools (`obs_tool_groups` with live `AddTool`/`RemoveTools`, `obs_help`).
-- **Multi-Instance OBS Core**:
-  - Zero-friction `"default"` instance; configure multiple OBS instances (dual-PC, vertical/horizontal, studio/backup) in `config.toml` and pass optional `instance` anywhere.
-  - Single-goroutine exponential-backoff supervisor per instance, shared `EventBus`, and OBS 30–33 multi-canvas support.
-- **Broadcast Control Room Web Dashboard & Live Charm v2 TUI**:
-  - Embedded Vite/React/Tailwind v4 SPA with live **Server-Sent Events (`/api/v1/events`)**, interactive scene switcher with cached thumbnails, logarithmic dB audio mixer, automation panel, binary BLOB visual monitor, and embedded canonical docs.
-  - Live **Charm v2** terminal dashboard (`agentic-obs tui`) and **`huh/v2`** interactive onboarding wizard (`agentic-obs setup`).
-- **Clean Security & Ops**:
-  - TOML config in `os.UserConfigDir()/agentic-obs/config.toml` (`0600`), OBS passwords in OS Keyring (`go-keyring`), SQLite WAL runtime state (`modernc.org/sqlite`), stdlib `http.NewCrossOriginProtection()`, optional Bearer token auth, and structured `log/slog` strictly to `stderr`.
+> “What’s on air? Show me a frame of the current scene and list the muted inputs. Leave everything as it is.”
 
-## Quick Start
+Your agent can read the mixer and bring a screenshot back into the conversation. You can also switch scenes from the web dashboard or terminal, or build your own panel with the HTTP API.
 
-```bash
-# 1. Interactive onboarding wizard (saves OBS password to OS Keyring)
+[Download v2](https://github.com/ironystock/agentic-obs/releases/latest) · [Quick start](docs/QUICKSTART.md) · [MCP tools](docs/TOOLS.md) · [HTTP API](docs/API.md) · [Troubleshooting](docs/TROUBLESHOOTING.md)
+
+## Connect OBS
+
+1. Extract the release for Windows, macOS (`darwin`), or Linux and put the directory containing `agentic-obs` on your `PATH`. You can also [install from source](#build-from-source).
+2. In OBS Studio 30 or later, open **Tools → WebSocket Server Settings**. Enable the server, keep authentication on, and note the password. The default address is `127.0.0.1:4455`.
+3. Run the wizard and enter the password there. Keep the default `hybrid` profile to try all the examples below. Then check the connection.
+
+```sh
 agentic-obs setup
-
-# 2. Verify config, keyring, SQLite, bundles, and OBS connectivity
 agentic-obs doctor
-
-# 3. Run MCP server (stdio + embedded web dashboard on http://127.0.0.1:8765)
-agentic-obs serve
-
-# Or run Streamable HTTP + stdio simultaneously
-agentic-obs serve --transport both --tool-profile hybrid
-
-# Or open the live Charm v2 terminal Broadcast Control Room
-agentic-obs tui
 ```
 
-### Claude Desktop / Cursor Configuration (stdio)
+Look for `[OK]` beside `obs:default`. A warning here means OBS is unreachable even if the other checks pass. If the keyring check warns, see [credential setup](docs/TROUBLESHOOTING.md).
+
+### Let your AI client start the server
+
+For clients that use an `mcpServers` JSON object, merge this entry into the client configuration and restart the client. It launches `agentic-obs` over stdio. If the client can’t find the executable, use its absolute path for `command`.
 
 ```json
 {
@@ -54,26 +38,81 @@ agentic-obs tui
 }
 ```
 
-### Streamable HTTP MCP Endpoint
+With the defaults, the same process serves the [dashboard](http://127.0.0.1:8765/) and `/mcp` on localhost. For stdio alone, use `"args": ["serve", "--web=false"]`.
 
-- Endpoint: `http://127.0.0.1:8765/mcp`
-- Discovery Server Card: `http://127.0.0.1:8765/.well-known/mcp/server-card.json`
-- Web Dashboard: `http://127.0.0.1:8765/`
+### Or run the server yourself
 
-## Documentation
+For a dashboard that stays up when your AI client closes, start one server in a terminal and leave it running.
 
-All documentation below is also embedded directly into the `agentic-obs` binary (readable in the Web Dashboard and `agentic-obs tui` Docs tab):
+```sh
+agentic-obs serve --transport http
+```
 
-- [Quick Start Guide](docs/QUICKSTART.md)
-- [Hybrid Tools & Code Mode Reference](docs/TOOLS.md)
-- [Resources, MCP Apps, Skills & Tasks](docs/RESOURCES.md)
-- [HTTP REST, SSE & Streamable HTTP API](docs/API.md)
-- [Visual Monitoring & Screenshots](docs/SCREENSHOTS.md)
-- [Building & Releasing](docs/BUILD.md)
-- [Troubleshooting & Diagnostics](docs/TROUBLESHOOTING.md)
-- [Architecture Overview](design/ARCHITECTURE.md)
-- [Agent Skills](skills/README.md)
+Open [the control room](http://127.0.0.1:8765/) or point a Streamable HTTP client at `http://127.0.0.1:8765/mcp`. Choose one launch method so two processes don’t compete for port `8765`.
 
-## License
+## Rehearse a scene change
 
-MIT — see [LICENSE](LICENSE).
+Try the opening prompt while you’re off air. Your agent should call `obs_status`, `obs_screenshots`, and `obs_audio`. Check the result against OBS, then try these cues with a scene from your collection. **Preview** is the shot you’re preparing. **Program** is what viewers see.
+
+| Cue | What to ask your agent |
+| --- | --- |
+| Stage | “Enable Studio Mode and put Gameplay in Preview. Leave Program alone.” |
+| Check | “Show me a frame of Gameplay. Does the webcam cover the scoreboard?” |
+| Take | “Transition Preview to Program now. Tell me which scene is on Program.” |
+
+In the terminal, run `agentic-obs tui`. On the Studio tab, press `s` to toggle Studio Mode, use the arrow keys to select a scene, press `p` to preview, and `t` to transition. **Enter switches Program immediately.**
+
+> **Before going live** — Scene switches and mixer changes can take effect immediately. If your client lacks MCP form elicitation, even starting a stream, stopping it, or removing a scene can proceed without a confirmation prompt. Set tool approvals in your client and check what’s visible before sharing screenshots with a model.
+
+## Give an agent the right tools
+
+Choose an initial profile with `--tool-profile`. Each includes `obs_help` and `obs_tool_groups`, which can change the profile at runtime. Counts assume all groups are enabled.
+
+| Profile | Tools | Use it for |
+| --- | ---: | --- |
+| `hybrid` | 14 | Direct controls for common cues plus Code Mode for custom sequences |
+| `direct` | 12 | Scenes, audio, streaming, recording, outputs, screenshots, presets, automation, canvases, and status |
+| `code` | 8 | Code Mode plus status, scenes, audio, and screenshots |
+
+The server targets MCP `2026-07-28`. Clients with MCP Apps can display a status dashboard, scene preview, audio mixer, and screenshot gallery. Agents can also use [five workflow skills](skills/README.md) and [built-in prompts, resources, and background tasks](docs/RESOURCES.md).
+
+For a two-PC setup, call `obs_status` with `{"instance":"*"}` to see both machines. Target one by name, for example `obs_scenes` with `{"action":"list","instance":"stream-pc"}`. See the [multi-instance configuration](examples/config.multi-instance.toml).
+
+### Check a cue in JavaScript
+
+Call `obs_search` with `{"query":"GetSceneList"}` to discover the response fields. Then pass this JavaScript as the `code` argument to `obs_execute` to check whether your next shot is already on air.
+
+```js
+const scenes = obs.call("GetSceneList", {});
+const program = scenes.currentProgramSceneName;
+const preview = scenes.currentPreviewSceneName;
+return { program, preview, sameShot: preview ? preview === program : null };
+```
+
+If Preview is unavailable, `sameShot` is `null`. For scripts that change OBS, try `dry_run: true` first. It traces `obs.call` requests without sending them. Reads return placeholders, so branches that depend on live values may take a different path. See the [Code Mode reference](docs/TOOLS.md) and [recipes](examples/code-mode-recipes.js).
+
+## Build a control panel
+
+With the web server running, fetch a snapshot and then listen for changes. The event stream stays open until you stop it with Ctrl+C.
+
+```sh
+curl http://127.0.0.1:8765/api/v1/status
+curl -N http://127.0.0.1:8765/api/v1/events
+```
+
+Check `instances[].connected` in the snapshot. The stream sends a `connected` event when the HTTP connection opens, even if OBS is offline. Use the [HTTP API](docs/API.md) for thumbnails, actions, and history, or [monitor a source](docs/SCREENSHOTS.md) on a schedule.
+
+Keep the listener on loopback. The optional `AGENTIC_OBS_AUTH_TOKEN` protects `/api/*`, `/mcp`, and `/screenshot/*`. The setup page and [server card](http://127.0.0.1:8765/.well-known/mcp/server-card.json) remain accessible without that token.
+
+## Build from source
+
+From a checkout with Go 1.27 and your Go binary directory on `PATH`, run the following commands. The repository includes the compiled dashboard and MCP Apps.
+
+```sh
+go install ./cmd/agentic-obs
+agentic-obs doctor --skip-obs
+```
+
+Run `agentic-obs setup` to connect OBS. The wizard uses your OS keyring for OBS passwords. Find `config.toml` with `agentic-obs config path`. SQLite holds presets, automation rules, action history, and captured frames.
+
+[Build and test](docs/BUILD.md) · [Architecture](design/ARCHITECTURE.md) · [Changelog](CHANGELOG.md) · [MIT license](LICENSE)

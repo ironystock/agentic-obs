@@ -133,7 +133,7 @@ func NewServer(opts Options) (*Server, error) {
 
 	impl := &mcpsdk.Implementation{
 		Name:       buildinfo.AppName,
-		Title:      "agentic-obs — AI Broadcast Controller for OBS Studio",
+		Title:      buildinfo.ProductTitle,
 		Version:    buildinfo.Version,
 		WebsiteURL: "https://github.com/ironystock/agentic-obs",
 		Icons:      BrandIcons(),

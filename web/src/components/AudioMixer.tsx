@@ -14,7 +14,7 @@ export const AudioMixer: React.FC<Props> = ({ inputs, onToggleMute, onSetVolumeD
 
   if (inputs.length === 0) {
     return (
-      <div className="rounded-xl border border-[#253047] bg-[#131926] p-8 text-center text-sm text-[#8b9bb4]">
+      <div className="rounded-xl border border-line bg-panel p-8 text-center text-sm text-muted">
         No OBS audio inputs detected.
       </div>
     );
@@ -30,21 +30,19 @@ export const AudioMixer: React.FC<Props> = ({ inputs, onToggleMute, onSetVolumeD
         return (
           <div
             key={ch.name}
-            className={`rounded-xl border border-[#253047] bg-[#131926] p-4 transition ${
-              ch.muted ? "opacity-65" : ""
-            }`}
+            className="rounded-xl border border-line bg-panel p-4"
           >
             <div className="flex items-center justify-between gap-3 mb-3">
               <div className="min-w-0">
                 <div className="flex items-center gap-2">
-                  <span className="text-sm font-semibold text-white truncate">{ch.name}</span>
-                  <span className="text-[10px] font-mono uppercase px-1.5 py-0.5 rounded bg-[#1a2234] text-[#8b9bb4]">
+                  <span className="text-sm font-semibold text-chalk truncate">{ch.name}</span>
+                  <span className="text-[10px] font-mono uppercase px-1.5 py-0.5 rounded bg-raised text-muted">
                     {ch.input_kind}
                   </span>
                 </div>
               </div>
               <div className="flex items-center gap-2.5 shrink-0">
-                <span className="text-xs font-mono tabular-nums text-[#8b9bb4] w-16 text-right">
+                <span className="text-xs font-mono tabular-nums text-muted w-16 text-right">
                   {dbLabel}
                 </span>
                 <button
@@ -52,8 +50,8 @@ export const AudioMixer: React.FC<Props> = ({ inputs, onToggleMute, onSetVolumeD
                   aria-label={ch.muted ? `Unmute ${ch.name}` : `Mute ${ch.name}`}
                   className={`w-9 h-9 rounded-lg flex items-center justify-center border transition cursor-pointer ${
                     ch.muted
-                      ? "bg-[#ff4664] border-[#ff4664] text-white"
-                      : "bg-[#1a2234] border-[#253047] text-slate-200 hover:border-[#ff4664]"
+                      ? "bg-tally border-tally text-ink"
+                      : "bg-raised border-line text-chalk hover:border-tally"
                   }`}
                 >
                   {ch.muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
@@ -63,6 +61,8 @@ export const AudioMixer: React.FC<Props> = ({ inputs, onToggleMute, onSetVolumeD
 
             <input
               type="range"
+              aria-label={`${ch.name} volume`}
+              aria-valuetext={dbLabel}
               min={0}
               max={100}
               step={1}
@@ -92,7 +92,7 @@ export const AudioMixer: React.FC<Props> = ({ inputs, onToggleMute, onSetVolumeD
               className="w-full studio-fader"
             />
 
-            <div className="flex justify-between text-[10px] font-mono text-[#8b9bb4] mt-1.5">
+            <div className="flex justify-between text-[10px] font-mono text-muted mt-1.5">
               <span>-∞</span>
               <span>-18</span>
               <span>-9</span>

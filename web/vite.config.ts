@@ -12,7 +12,9 @@ export default defineConfig({
     },
   },
   server: {
+    fs: { allow: [".", "../design/logo.svg", "../design/brand/tally", "../design/brand/fonts"] },
     proxy: {
+      "/favicon.svg": "http://127.0.0.1:8765",
       "/api": "http://127.0.0.1:8765",
       "/screenshot": "http://127.0.0.1:8765",
       "/mcp": "http://127.0.0.1:8765",

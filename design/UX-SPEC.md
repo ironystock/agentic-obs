@@ -1,43 +1,44 @@
-# agentic-obs v2 UX/UI Design Specification
+# Tally interface specification for agentic-obs v2
 
-> **Version 2.0 — Broadcast Control Room**  
-> Applies to: **Web SPA** (`web/` — Vite 6 + React 19 + Tailwind v4), **MCP Apps** (`io.modelcontextprotocol/ui` via `@modelcontextprotocol/ext-apps/react`), and **Live Terminal TUI** (`internal/tui` — Charm v2 `bubbletea/v2` + `lipgloss/v2` + `huh/v2`).
+The [Tally logo](logo.svg) pairs a terminal prompt with a camera’s tally light. These rules apply to the web dashboard, embedded MCP Apps and terminal.
 
-## 1. Design Principles
+## 1. Design principles
 
-1. **Broadcast Tally First**: Live on-air status (`PROGRAM` / `ON AIR`), preview staging (`PREVIEW`), and recording (`REC`) use unmistakable broadcast tally colors and never compete with decorative chrome.
-2. **Dark-First, Adaptive Everywhere**: Low-glare dark canvas for studio/control-room monitors; MCP Apps inherit host theme CSS variables via `useHostStyles` / `useDocumentTheme`, and Charm v2 TUI adapts via `tea.BackgroundColorMsg` + `lipgloss.LightDark`.
-3. **Real-Time Over Polling**: Web Dashboard subscribes to live Server-Sent Events (`/api/v1/events`); TUI connects directly to `obs.Manager`; MCP Apps bridge live host tool calls over JSON-RPC `postMessage`.
-4. **Zero-Friction Safety**: Destructive live-broadcast actions require explicit confirmation (SEP-2322 Form Elicitation); OBS passwords are entered only in local `/setup` or `huh/v2` masked inputs straight into the OS Keyring.
+1. **Separate the mark from live state.** Use the fixed key on the left and labeled status indicators on the right. ON AIR tracks streaming, REC tracks recording and Program identifies the output scene even when the stream is offline.
+2. **Keep the console readable.** The dashboard and widgets use dark surfaces and local fonts. The terminal adapts to the reported background with `tea.BackgroundColorMsg` and `lipgloss.LightDark`.
+3. **Name the connection.** SSE SYNCED describes the event channel. OBS has its own connection indicator. MCP Apps receive tool results from the host and the TUI reads the OBS manager.
+4. **Keep credentials local.** Direct password entry to the setup page or masked wizard input. For MCP tools that need confirmation, use SEP-2322 input requests.
 
-## 2. Broadcast Control Room Color Tokens
+## 2. Color tokens
 
-| Semantic Role | Dark Hex | Light Fallback (TUI) | Usage |
-|---------------|----------|----------------------|-------|
-| **Canvas** | `#0B0F17` | Terminal default | Root dashboard & MCP App background |
-| **Surface** | `#131926` | `#F1F5F9` | Cards, header bar, mixer strips |
-| **Elevated Surface** | `#1A2234` | `#E2E8F0` | Interactive buttons, hover panels, toasts |
-| **Border** | `#253047` | `#CBD5E1` | Hairline 1px card & input borders |
-| **Program / Tally Red** | `#FF4664` | `#E11D48` | Active `PROGRAM` ring, `ON AIR` badge, primary CTA, mute alert |
-| **Preview / Connected Teal** | `#14B8A6` | `#0D9488` | `PREVIEW` ring, `CONNECTED` / `SSE LIVE` status, active audio |
-| **Recording Amber** | `#F59E0B` | `#D97706` | `REC` / `REC PAUSED` indicator, CPU/RAM metrics |
-| **Primary Text** | `#E6EDF3` | `#0F172A` | Headings, active scene/channel names, tabular readouts |
-| **Muted Text** | `#8B9BB4` | `#64748B` | Secondary labels, timestamps, shortcut hints |
+| Role | Dark | Light terminal | Usage |
+| --- | --- | --- | --- |
+| Ink | `#090A0B` | Terminal default | Canvas |
+| Panel | `#141517` | `#F7F5EF` | Cards, header, mixer strips |
+| Raised | `#222326` | Terminal default | Web controls and toasts |
+| Line | `#36373A` | `#D6D5D1` | Dividers and borders |
+| Tally | `#FF4028` | `#B82714` | Program ring, selected tab, action fill |
+| Signal | `#FF806C` | `#B82714` | Alerts and focus |
+| Teal | `#2DD4BF` | `#0D9488` | Preview and connection |
+| Amber | `#F59E0B` | `#D97706` | Recording |
+| Chalk | `#F7F5EF` | `#090A0B` | Primary text |
+| Muted | `#ADAEAF` | `#58595B` | Timestamps and hints |
 
 ## 3. Typography & Layout Rules
 
-- **Numeric Telemetry**: Always use `tabular-nums` (`font-variant-numeric: tabular-nums`) for FPS, frame time (ms), CPU %, memory MB, dB values, and timecodes so live updates never jitter horizontally.
+- Set web controls in Space Grotesk and labels in IBM Plex Mono. Keep Unbounded in the outlined wordmark. Use system fonts on the local setup form and the user’s terminal font in Charm.
+- **Numeric Telemetry** — Always use `tabular-nums` (`font-variant-numeric: tabular-nums`) for FPS, frame time (ms), CPU %, memory MB, dB values, and timecodes so live updates never jitter horizontally.
 - **Audio Faders**: Logarithmic slider curve matching OBS perceptual gain (`db = 30 * log10(percent / 100)`, `-60 dB` floor → `0 dB` ceiling) across both Web SPA and Audio Mixer MCP App.
 - **Responsive Grid**:
-  - Header: sticky single-row brand + multi-instance selector + SSE indicator + 5 view tabs (`Control`, `Audio`, `Automation`, `Visual`, `Activity`).
-  - Scene Grid: `1 / 2 / 3` columns (`aspect-video` cached thumbnails, `PROGRAM` coral ring, `PREVIEW` teal ring, `Cut` / `Stage` actions).
+  - Header: sticky, wrapping brand + multi-instance selector + SSE indicator + 5 view tabs (`Control`, `Audio`, `Automation`, `Visual`, `Activity`).
+  - Scene Grid: `1 / 2 / 3` columns (`aspect-video` cached thumbnails, `PROGRAM` tally red ring, `PREVIEW` teal ring, `Cut` / `Stage` actions).
 
 ## 4. Platform Surface Specifications
 
 ### Web Broadcast Control Room (`web/` → `internal/web/dist/`)
 - Single-page React 19 app communicating exclusively with `/api/v1/*` and live `/api/v1/events` SSE.
 - Embedded canonical Markdown docs rendered safely via `goldmark` + `bluemonday` inside the **Activity** tab.
-- Local `/setup` page uses the exact same Broadcast Control Room surface styling for seamless MCP URL-Mode Elicitation handoff.
+- Local `/setup` page uses the Tally logo, palette and focus styles for MCP URL-mode setup.
 
 ### Embedded MCP Apps (`io.modelcontextprotocol/ui`)
 Four self-contained single-file HTML bundles (`vite-plugin-singlefile`, `text/html;profile=mcp-app`):

@@ -5,8 +5,12 @@ package tui
 import (
 	"image/color"
 
+	"charm.land/huh/v2"
 	"charm.land/lipgloss/v2"
 )
+
+// TerminalMark keeps the prompt and tally light together in plain text.
+const TerminalMark = "❯●"
 
 // Styles holds the Broadcast Control Room Lip Gloss v2 theme.
 type Styles struct {
@@ -42,15 +46,15 @@ type Styles struct {
 func NewStyles(isDark bool) Styles {
 	ld := lipgloss.LightDark(isDark)
 
-	accent := ld(lipgloss.Color("#E11D48"), lipgloss.Color("#FF4664"))
-	teal := ld(lipgloss.Color("#0D9488"), lipgloss.Color("#14B8A6"))
+	accent := ld(lipgloss.Color("#B82714"), lipgloss.Color("#FF4028"))
+	teal := ld(lipgloss.Color("#0D9488"), lipgloss.Color("#2DD4BF"))
 	amber := ld(lipgloss.Color("#D97706"), lipgloss.Color("#F59E0B"))
-	rose := ld(lipgloss.Color("#BE123C"), lipgloss.Color("#FB7185"))
-	muted := ld(lipgloss.Color("#64748B"), lipgloss.Color("#8B9BB4"))
-	text := ld(lipgloss.Color("#0F172A"), lipgloss.Color("#E6EDF3"))
-	surface := ld(lipgloss.Color("#F1F5F9"), lipgloss.Color("#131926"))
-	border := ld(lipgloss.Color("#CBD5E1"), lipgloss.Color("#253047"))
-	onAccent := lipgloss.Color("#FFFFFF")
+	rose := ld(lipgloss.Color("#B82714"), lipgloss.Color("#FF806C"))
+	muted := ld(lipgloss.Color("#58595B"), lipgloss.Color("#ADAEAF"))
+	text := ld(lipgloss.Color("#090A0B"), lipgloss.Color("#F7F5EF"))
+	surface := ld(lipgloss.Color("#F7F5EF"), lipgloss.Color("#141517"))
+	border := ld(lipgloss.Color("#D6D5D1"), lipgloss.Color("#36373A"))
+	onAccent := ld(lipgloss.Color("#F7F5EF"), lipgloss.Color("#090A0B"))
 
 	return Styles{
 		IsDark:  isDark,
@@ -119,7 +123,7 @@ func NewStyles(isDark bool) Styles {
 			Bold(true),
 
 		BadgeMuted: lipgloss.NewStyle().
-			Background(border).
+			Background(surface).
 			Foreground(muted).
 			Padding(0, 1),
 
@@ -135,4 +139,23 @@ func NewStyles(isDark bool) Styles {
 			Foreground(teal).
 			Bold(true),
 	}
+}
+
+func setupTheme(isDark bool) *huh.Styles {
+	s := NewStyles(isDark)
+	t := huh.ThemeBase(isDark)
+	t.Group.Title = s.Selected
+	for _, fields := range []*huh.FieldStyles{&t.Focused, &t.Blurred} {
+		fields.Title = s.Title
+		fields.Description = s.Label
+		fields.ErrorMessage = s.Selected
+		fields.SelectedOption = s.Selected
+		fields.SelectSelector = fields.SelectSelector.Foreground(s.Accent)
+		fields.TextInput.Prompt = fields.TextInput.Prompt.Foreground(s.Accent)
+		fields.FocusedButton = s.TabActive.MarginRight(1)
+		fields.BlurredButton = s.TabIdle.MarginRight(1)
+		fields.Next = fields.FocusedButton
+	}
+	t.Focused.Base = t.Focused.Base.BorderForeground(s.Accent)
+	return t
 }

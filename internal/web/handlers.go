@@ -614,27 +614,33 @@ var setupPageTmpl = template.Must(template.New("setup").Parse(`<!doctype html>
 <head>
   <meta charset="utf-8"/>
   <meta name="viewport" content="width=device-width,initial-scale=1"/>
-  <title>OBS Setup — agentic-obs v2</title>
+  <title>Connect OBS Studio — agentic-obs</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+  <meta name="theme-color" content="#090a0b"/>
   <style>
-    body { margin:0; font-family:system-ui,-apple-system,sans-serif; background:#0b0f17; color:#e6edf3; display:grid; place-items:center; min-height:100vh; padding:16px; }
-    .card { width:100%; max-width:440px; background:#131926; border:1px solid #253047; border-radius:14px; padding:24px; box-shadow:0 20px 50px rgba(0,0,0,.45); }
-    h1 { margin:0 0 6px; font-size:18px; color:#fff; }
-    p.sub { margin:0 0 18px; font-size:13px; color:#8b9bb4; line-height:1.45; }
-    label { display:block; font-size:12px; color:#8b9bb4; margin:12px 0 4px; font-weight:600; }
-    input, select { width:100%; box-sizing:border-box; padding:9px 11px; border-radius:8px; border:1px solid #253047; background:#0b0f17; color:#fff; font-size:13px; }
-    button { margin-top:18px; width:100%; padding:10px; border-radius:8px; border:0; background:#ff4664; color:#fff; font-weight:700; font-size:14px; cursor:pointer; }
-    button:hover { background:#ff637d; }
+    * { box-sizing:border-box; }
+    body { margin:0; font-family:system-ui,sans-serif; background:#090a0b; color:#f7f5ef; color-scheme:dark; display:grid; place-items:center; min-height:100vh; padding:16px; }
+    .card { width:100%; max-width:460px; background:#141517; border:1px solid #36373a; border-radius:14px; padding:clamp(18px,5vw,32px); }
+    .brand { display:block; width:min(190px,100%); margin-bottom:24px; }
+    h1 { margin:0 0 6px; font-size:22px; letter-spacing:-.03em; }
+    p.sub { margin:0 0 18px; font-size:13px; color:#adaeaf; line-height:1.5; }
+    label { display:block; font-size:12px; margin:14px 0 5px; font-weight:600; }
+    input, select { width:100%; padding:10px; border-radius:6px; border:1px solid #47484a; background:#090a0b; color:#f7f5ef; font-size:14px; }
+    :focus-visible { outline:2px solid #ff806c; outline-offset:2px; }
+    button { margin-top:20px; width:100%; padding:12px; border-radius:6px; border:0; background:#ff4028; color:#090a0b; font-weight:700; font-size:14px; cursor:pointer; }
+    button:hover { background:#ff806c; }
     .banner { padding:10px 12px; border-radius:8px; font-size:13px; margin-bottom:14px; }
     .ok { background:rgba(20,184,166,.15); border:1px solid rgba(20,184,166,.4); color:#5eead4; }
-    .err { background:rgba(244,63,94,.15); border:1px solid rgba(244,63,94,.4); color:#fda4af; }
-    .foot { margin-top:14px; font-size:11px; color:#64748b; text-align:center; }
+    .err { background:#ff402818; border:1px solid #ff402866; color:#ff806c; }
+    .foot { margin-top:18px; font:11px ui-monospace,monospace; color:#adaeaf; text-align:center; }
     a { color:#5eead4; text-decoration:none; }
   </style>
 </head>
 <body>
   <div class="card">
-    <h1>OBS Studio Credential Setup</h1>
-    <p class="sub">Credentials entered here are stored securely in your OS Keyring and applied directly to the local OBS supervisor — your password never touches an AI model or MCP transcript.</p>
+    <img class="brand" src="/logo.svg" alt="agentic-obs" />
+    <h1>Connect OBS Studio</h1>
+    <p class="sub">Enter the details from Tools → WebSocket Server Settings in OBS. This form sends your password directly to the local server, outside the MCP conversation.</p>
     {{if .Saved}}<div class="banner ok">Saved instance <strong>{{.Instance}}</strong> ({{.Host}}:{{.Port}}) and triggered reconnect. You can close this tab or <a href="/">open the Studio Dashboard</a>.</div>{{end}}
     {{if .Error}}<div class="banner err">{{.Error}}</div>{{end}}
     <form method="POST" action="/setup">
@@ -653,7 +659,7 @@ var setupPageTmpl = template.Must(template.New("setup").Parse(`<!doctype html>
       <input id="password" name="password" type="password" autocomplete="current-password" placeholder="Stored in OS Keyring" />
       <button type="submit">Save to OS Keyring &amp; Connect</button>
     </form>
-    <div class="foot">agentic-obs {{.Version}} · MCP 2026-07-28 URL Elicitation</div>
+    <div class="foot">agentic-obs {{.Version}} · MCP 2026-07-28</div>
   </div>
 </body>
 </html>`))

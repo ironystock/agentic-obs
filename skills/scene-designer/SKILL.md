@@ -26,8 +26,8 @@ Instead of burning 10–20 sequential tool calls to create sources and tweak tra
 ### 1. Discover Exact Signatures
 Call `obs_search(query="CreateInput")` or `obs_search(category="SceneItems")` / `obs_search(category="Filters")` to confirm exact obs-websocket v5.7+ parameter names (e.g., `sceneName`, `inputName`, `inputKind`, `inputSettings`, `sceneItemTransform`).
 
-### 2. Compose Atomically with `obs_execute`
-Example — create a color backdrop + text lower third and position both in one turn:
+### 2. Position a lower third with `obs_execute`
+Create a Tally panel as the backdrop for a lower third. The calls run in sequence, so check the scene before retrying a failed transform.
 ```javascript
 const video = obs.call("GetVideoSettings", {});
 const w = video.baseWidth || 1920;
@@ -37,7 +37,7 @@ const bg = obs.call("CreateInput", {
   sceneName: "Main",
   inputName: "LowerThird_BG",
   inputKind: "color_source_v3",
-  inputSettings: { color: 0xCC131926, width: 640, height: 96 },
+  inputSettings: { color: 0xcc171514, width: 640, height: 96 }, // Panel at 80% opacity
   sceneItemEnabled: true
 });
 

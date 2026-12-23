@@ -12,7 +12,8 @@ Architecture documents, UX specification, roadmap, and Architecture Decision Rec
 | [UX-SPEC.md](UX-SPEC.md) | Broadcast Control Room v2.0 visual tokens & interaction spec across Web SPA, MCP Apps, and Charm v2 TUI |
 | [ROADMAP.md](ROADMAP.md) | Completed v2.0 milestones and planned v2.x enhancements |
 | [decisions/](decisions/README.md) | Architecture Decision Records (ADRs 001–009; see [ADR-009](decisions/009-v2-clean-room-architecture.md) for the v2 rebuild) |
-| [logo.svg](logo.svg) / [favicon.svg](favicon.svg) | Brand vector assets embedded via root `docs.go` and served as MCP Icons |
+| [Logo](logo.svg) · [Icon](favicon.svg) · [Banner](brand/tally/banner.jpg) | Tally artwork for the dashboard, browser tabs, MCP clients and README |
+| [Font licenses](brand/fonts/LICENSE.txt) | Licenses for the local fonts bundled with the dashboard and MCP Apps |
 
 ## v2.0 Surface Summary
 

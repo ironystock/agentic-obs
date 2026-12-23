@@ -2,7 +2,7 @@
 // Tip: pass `dry_run: true` first to preview every obs.call() before mutating OBS.
 
 // ============================================================================
-// 1. Duck Desktop & Music channels by -6 dB in a single atomic turn
+// 1. Lower Desktop and Music by 6 dB in one script. Changes apply in order.
 // ============================================================================
 /*
 const targets = ["Desktop Audio", "Background Music"];
@@ -19,7 +19,7 @@ return { ducked: changes };
 */
 
 // ============================================================================
-// 2. Compose a lower-third backdrop + text overlay aligned to canvas height
+// 2. Position a Tally lower-third backdrop near the bottom of the canvas
 // ============================================================================
 /*
 const sceneName = "Main";
@@ -30,7 +30,7 @@ const bg = obs.call("CreateInput", {
   sceneName,
   inputName: "LowerThird_BG",
   inputKind: "color_source_v3",
-  inputSettings: { color: 0xcc131926, width: 640, height: 96 },
+  inputSettings: { color: 0xcc171514, width: 640, height: 96 }, // Panel at 80% opacity
   sceneItemEnabled: true,
 });
 
@@ -61,7 +61,7 @@ return { ok: true, filter: "Broadcast Limiter" };
 // ============================================================================
 /*
 const summary = {};
-for (const inst of obs.instances()) {
+for (const { instance: inst } of obs.instances()) {
   try {
     const res = obs.call("GetCanvasList", {}, inst);
     summary[inst] = res.canvases || [];

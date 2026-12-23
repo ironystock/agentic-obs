@@ -6,6 +6,9 @@ import (
 	"runtime"
 )
 
+// ProductTitle is the display name shared by MCP clients and discovery.
+const ProductTitle = "agentic-obs — Your agent on the switcher"
+
 // Populated at build time via ldflags:
 //
 //	-X github.com/ironystock/agentic-obs/v2/internal/buildinfo.Version=2.0.0

@@ -14,8 +14,10 @@ import (
 	"syscall"
 
 	fang "charm.land/fang/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/ironystock/agentic-obs/v2/internal/buildinfo"
 	"github.com/ironystock/agentic-obs/v2/internal/config"
+	"github.com/ironystock/agentic-obs/v2/internal/tui"
 	"github.com/spf13/cobra"
 )
 
@@ -35,6 +37,13 @@ func Execute(ctx context.Context) error {
 		root,
 		fang.WithVersion(buildinfo.Version),
 		fang.WithCommit(buildinfo.Commit),
+		fang.WithColorSchemeFunc(func(ld lipgloss.LightDarkFunc) fang.ColorScheme {
+			s := fang.DefaultColorScheme(ld)
+			s.Title = ld(lipgloss.Color("#B82714"), lipgloss.Color("#FF806C"))
+			s.Command, s.Program = s.Title, s.Title
+			s.Flag = ld(lipgloss.Color("#08766B"), lipgloss.Color("#2DD4BF"))
+			return s
+		}),
 		fang.WithNotifySignal(os.Interrupt, syscall.SIGTERM),
 	)
 }
@@ -53,11 +62,11 @@ func NewRootCmd(opts *GlobalOptions) *cobra.Command {
 
 	root := &cobra.Command{
 		Use:   "agentic-obs",
-		Short: "AI Broadcast Controller for OBS Studio (MCP 2026-07-28)",
-		Long: `agentic-obs v2 connects AI agents to OBS Studio (v30–33+, obs-websocket v5.7+)
-over MCP 2026-07-28 (stdio & Streamable HTTP) with Hybrid Direct + Pure-Go Code Mode tools,
-embedded MCP Apps widgets, Skills over MCP, Durable Tasks, multi-instance OBS supervision,
-a Vite/React Broadcast Control Room web dashboard, and a live Charm v2 TUI.
+		Short: "Control OBS Studio from an agent, a dashboard, or the terminal.",
+		Long: tui.TerminalMark + " " + buildinfo.ProductTitle + `
+
+Connect one or more OBS Studio instances to your MCP client. Inspect a frame,
+check the mix, or cue the next shot. Use setup to connect and doctor to verify.
 
 Running "agentic-obs" with no subcommand starts the MCP server ("serve").`,
 		SilenceUsage: true,

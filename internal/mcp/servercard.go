@@ -75,8 +75,8 @@ func (s *Server) ServerCard() ServerCard {
 	return ServerCard{
 		Schema:          "https://modelcontextprotocol.io/schemas/server-card/v1.json",
 		Name:            buildinfo.AppName,
-		Title:           "agentic-obs — AI Broadcast Controller for OBS Studio",
-		Description:     "Multi-instance OBS Studio MCP 2026-07-28 server with Hybrid Direct + Pure-Go Code Mode tools, MCP Apps, Skills over MCP, and Durable Tasks.",
+		Title:           buildinfo.ProductTitle,
+		Description:     "Control OBS Studio over MCP. Inspect a frame, check the mix, cue a scene, or script a sequence across multiple OBS instances.",
 		Version:         buildinfo.Version,
 		ProtocolVersion: "2026-07-28",
 		WebsiteURL:      "https://github.com/ironystock/agentic-obs",

@@ -42,6 +42,7 @@ func TestTUILiveModelNavigationAndActions(t *testing.T) {
 
 	view := m.View()
 	assert.True(t, view.AltScreen)
+	assert.Contains(t, view.Content, TerminalMark)
 	assert.Contains(t, view.Content, "CONNECTED")
 	assert.Contains(t, view.Content, "Gaming")
 	assert.Contains(t, view.Content, "60.0 fps")

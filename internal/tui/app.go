@@ -600,7 +600,8 @@ func (m *Model) renderHeader() string {
 		tally += " " + m.styles.BadgeRec.Render(label)
 	}
 
-	left := fmt.Sprintf("agentic-obs %s  │  OBS [%s]  %s%s", buildinfo.Version, inst, connBadge, tally)
+	mark := m.styles.Selected.Background(m.styles.Surface).Render(TerminalMark)
+	left := fmt.Sprintf("%s agentic-obs %s  │  OBS [%s]  %s%s", mark, buildinfo.Version, inst, connBadge, tally)
 	return m.styles.HeaderBar.Width(max(60, m.width)).Render(left)
 }
 
@@ -680,7 +681,7 @@ func (m *Model) renderAudio() string {
 				cursor = m.styles.Selected.Render("▸ ")
 				name = m.styles.Selected.Render(name)
 			}
-			muteTag := m.styles.BadgePrev.Render("LIVE ")
+			muteTag := m.styles.BadgePrev.Render("OPEN ")
 			if ch.Muted {
 				muteTag = m.styles.BadgeLive.Render("MUTED")
 			}

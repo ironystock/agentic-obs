@@ -158,17 +158,19 @@ func fallbackMCPAppHTML(def AppDefinition) string {
 <head>
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width,initial-scale=1"/>
-<title>%s</title>
+<title>agentic-obs — %s</title>
 <style>
   :root { color-scheme: dark light; font-family: system-ui, -apple-system, sans-serif; }
-  body { margin: 0; padding: 16px; background: #0d1117; color: #e6edf3; }
-  .card { border: 1px solid #30363d; border-radius: 10px; padding: 16px; background: #161b22; }
-  h1 { margin: 0 0 8px; font-size: 16px; color: #ff5c77; }
-  pre { margin: 8px 0 0; font-size: 12px; overflow: auto; max-height: 360px; background: #0d1117; padding: 12px; border-radius: 6px; }
+  body { margin: 0; padding: 16px; background: #090a0b; color: #f7f5ef; }
+  .card { border: 1px solid #36373a; border-radius: 10px; padding: 16px; background: #141517; }
+  strong::before { content: "❯● "; color: #ff4028; }
+  h1 { margin: 12px 0 8px; font-size: 16px; }
+  pre { margin: 8px 0 0; font-size: 12px; overflow: auto; max-height: 360px; background: #090a0b; padding: 12px; border-radius: 6px; }
 </style>
 </head>
 <body>
   <div class="card">
+    <strong>agentic-obs</strong>
     <h1>%s</h1>
     <div id="status">Waiting for MCP Apps host tool result...</div>
     <pre id="payload"></pre>

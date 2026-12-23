@@ -3,6 +3,7 @@ import ReactDOM from "react-dom/client";
 import { useApp, useHostStyles } from "@modelcontextprotocol/ext-apps/react";
 import { AudioMixer } from "./components/AudioMixer";
 import { SceneGrid } from "./components/SceneGrid";
+import logo from "../../design/logo.svg?inline";
 import type { AudioChannel, OBSStatus, SceneItem, ScreenshotSource } from "./types";
 import "./styles.css";
 
@@ -48,19 +49,20 @@ const MCPAppRoot: React.FC<{ slug: string }> = ({ slug }) => {
 
   if (error) {
     return (
-      <div className="p-4 text-xs text-rose-300 bg-[#131926] rounded-lg border border-rose-500/40">
+      <div className="p-4 text-xs text-signal bg-panel rounded-lg border border-tally/40">
         MCP Apps connection error: {error.message}
       </div>
     );
   }
 
   return (
-    <div className="p-3 space-y-3 bg-[#0b0f17] text-[#e6edf3] min-h-[160px]">
-      <div className="flex items-center justify-between text-xs border-b border-[#253047] pb-2">
-        <span className="font-semibold text-white">
-          agentic<span className="text-[#ff4664]">-obs</span> · {slug}
-        </span>
-        <span className="font-mono text-[11px] text-[#8b9bb4]">
+    <div className="p-3 space-y-3 bg-ink text-chalk min-h-[160px]">
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs border-b border-line pb-3">
+        <div className="flex flex-wrap items-center gap-3">
+          <img src={logo} alt="agentic-obs" className="w-32" />
+          <span className="font-mono text-[10px] uppercase tracking-wider text-muted">{slug.replaceAll("-", " ")}</span>
+        </div>
+        <span className="font-mono text-[11px] text-muted">
           {isConnected ? statusMsg : "Initializing MCP App..."}
         </span>
       </div>
@@ -70,21 +72,21 @@ const MCPAppRoot: React.FC<{ slug: string }> = ({ slug }) => {
           {(payload.instances ?? []).map((inst) => (
             <div
               key={inst.instance}
-              className="rounded-lg bg-[#131926] border border-[#253047] p-3 text-xs space-y-1"
+              className="rounded-lg bg-panel border border-line p-3 text-xs space-y-1"
             >
               <div className="flex items-center justify-between">
-                <span className="font-semibold text-white">{inst.instance}</span>
-                <span className={inst.connected ? "text-teal-400" : "text-rose-400"}>
+                <span className="font-semibold text-chalk">{inst.instance}</span>
+                <span className={inst.connected ? "text-teal-400" : "text-signal"}>
                   {inst.connected ? "Connected" : "Offline"}
                 </span>
               </div>
-              <div className="text-[#8b9bb4]">
-                Scene: <span className="text-white">{inst.current_scene || "—"}</span>
+              <div className="text-muted">
+                Scene: <span className="text-chalk">{inst.current_scene || "—"}</span>
               </div>
-              <div className="flex gap-3 font-mono text-[11px] text-[#8b9bb4]">
+              <div className="flex gap-3 font-mono text-[11px] text-muted">
                 <span>{inst.fps?.toFixed(1) ?? "0"} fps</span>
-                <span>{inst.streaming ? "ON AIR" : "Standby"}</span>
-                <span>{inst.recording ? "REC" : "Idle"}</span>
+                <span className={inst.streaming ? "bg-tally text-ink px-1 rounded" : ""}>{inst.streaming ? "ON AIR" : "Standby"}</span>
+                <span className={inst.recording ? "text-amber-400" : ""}>{inst.recording ? (inst.recording_paused ? "REC PAUSED" : "REC") : "Idle"}</span>
               </div>
             </div>
           ))}
@@ -148,9 +150,9 @@ const MCPAppRoot: React.FC<{ slug: string }> = ({ slug }) => {
       {slug === "screenshot-gallery" && (
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
           {(payload.sources ?? []).map((src) => (
-            <div key={src.id} className="rounded-lg bg-[#131926] border border-[#253047] p-3">
-              <div className="font-semibold text-white">{src.name}</div>
-              <div className="text-[#8b9bb4]">
+            <div key={src.id} className="rounded-lg bg-panel border border-line p-3">
+              <div className="font-semibold text-chalk">{src.name}</div>
+              <div className="text-muted">
                 {src.source_name} · {src.cadence_ms}ms
               </div>
             </div>

@@ -41,7 +41,7 @@ Triggering an automation rule with `async: true` (or any rule containing a `dela
 
 ## SEP-2322 Multi Round-Trip Elicitation
 
-- **Form Mode**: High-impact operations (starting/stopping live streams, removing scenes/presets/rules, or destructive Code Mode calls) return `InputRequests` asking the client to confirm.
+- **Form mode** asks clients that support form elicitation to confirm stream starts and stops, scene, preset or rule deletion, and destructive Code Mode requests. Clients without form support can execute those actions without a confirmation prompt.
 - **URL Mode**: When an OBS instance is disconnected and the client advertises URL elicitation, `agentic-obs` directs the user to `http://127.0.0.1:8765/setup?instance=<name>` so OBS passwords go straight into the OS Keyring and never enter the LLM context.
 
 ## Workflow Prompts (10)

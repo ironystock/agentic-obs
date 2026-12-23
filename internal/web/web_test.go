@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -14,7 +15,9 @@ import (
 	"testing"
 	"time"
 
+	agenticobs "github.com/ironystock/agentic-obs/v2"
 	"github.com/ironystock/agentic-obs/v2/internal/automation"
+	"github.com/ironystock/agentic-obs/v2/internal/buildinfo"
 	"github.com/ironystock/agentic-obs/v2/internal/config"
 	"github.com/ironystock/agentic-obs/v2/internal/mcp"
 	"github.com/ironystock/agentic-obs/v2/internal/mcpapps"
@@ -77,7 +80,41 @@ func TestEmbeddedDistAndMCPAppsBundles(t *testing.T) {
 	for _, app := range mcpapps.AllApps() {
 		html := mcpapps.LoadBundleHTML(appsFS, app)
 		assert.Contains(t, html, `data-mcp-app="`+app.Slug+`"`, "expected real Vite single-file bundle for %s", app.Slug)
+		assert.True(t, strings.Contains(html, "data:image/svg+xml"), "%s should embed its logo", app.Slug)
+		assert.True(t, strings.Contains(html, "data:font/woff2;base64"), "%s should embed its fonts", app.Slug)
 	}
+}
+
+func TestTallyAssets(t *testing.T) {
+	_, ts, _, _, _ := setupWebTest(t, "test-token")
+	get := func(path, mime string) []byte {
+		t.Helper()
+		resp, err := http.Get(ts.URL + path)
+		require.NoError(t, err)
+		defer resp.Body.Close()
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+		require.Contains(t, resp.Header.Get("Content-Type"), mime)
+		body, err := io.ReadAll(resp.Body)
+		require.NoError(t, err)
+		return body
+	}
+
+	for _, name := range []string{"favicon.svg", "logo.svg"} {
+		want, err := agenticobs.BrandFS.ReadFile("design/" + name)
+		require.NoError(t, err)
+		assert.Equal(t, want, get("/"+name, "image/svg+xml"))
+		if name == "favicon.svg" {
+			icons := mcp.BrandIcons()
+			require.NotEmpty(t, icons)
+			for _, icon := range icons {
+				assert.Equal(t, "data:image/svg+xml;base64,"+base64.StdEncoding.EncodeToString(want), icon.Source)
+			}
+		}
+	}
+	setup := string(get("/setup", "text/html"))
+	assert.Contains(t, setup, `src="/logo.svg"`)
+	assert.Contains(t, setup, `href="/favicon.svg"`)
+	assert.Contains(t, string(get("/", "text/html")), `href="/favicon.svg"`)
 }
 
 func TestWebRESTHealthServerCardDocsAndActions(t *testing.T) {
@@ -96,6 +133,7 @@ func TestWebRESTHealthServerCardDocsAndActions(t *testing.T) {
 	require.NoError(t, json.NewDecoder(resp.Body).Decode(&card))
 	_ = resp.Body.Close()
 	assert.Equal(t, "2026-07-28", card["protocolVersion"])
+	assert.Equal(t, buildinfo.ProductTitle, card["title"])
 
 	// 2. SPA index.html
 	resp, err = http.Get(ts.URL + "/")

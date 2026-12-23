@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	agenticobs "github.com/ironystock/agentic-obs/v2"
 	"github.com/ironystock/agentic-obs/v2/internal/automation"
 	"github.com/ironystock/agentic-obs/v2/internal/config"
 	"github.com/ironystock/agentic-obs/v2/internal/mcp"
@@ -163,6 +164,13 @@ func (s *Server) Addr() string {
 }
 
 func (s *Server) registerRoutes(mux *http.ServeMux) {
+	// Serve the same embedded artwork as MCP, before the SPA fallback.
+	for _, name := range []string{"favicon.svg", "logo.svg"} {
+		mux.HandleFunc("GET /"+name, func(w http.ResponseWriter, r *http.Request) {
+			http.ServeFileFS(w, r, agenticobs.BrandFS, "design/"+name)
+		})
+	}
+
 	// Public health & MCP discovery endpoints
 	mux.HandleFunc("GET /health", s.handleHealth)
 	mux.HandleFunc("GET /.well-known/mcp/server-card.json", s.handleServerCard)

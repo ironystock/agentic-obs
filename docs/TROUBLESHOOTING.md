@@ -26,8 +26,8 @@ agentic-obs doctor --json
 - **401**: `web.auth_token` is configured; send `Authorization: Bearer <token>`.
 - **403**: Cross-origin browser request blocked by `http.NewCrossOriginProtection()` or localhost DNS-rebinding guard. Add trusted browser origins to `web.allowed_origins` in `config.toml`.
 
-### Keyring Unavailable on Headless Linux
-When running in headless containers without Secret Service / D-Bus, supply OBS passwords via environment variables instead:
+### Keyring unavailable
+If a keyring write fails, a password entered during setup can end up in `config.toml`. Find the file with `agentic-obs config path` and remove any saved `password` field before sharing it. On machines without a working keyring, leave the wizard’s password field blank and supply credentials through the server process environment.
 - `AGENTIC_OBS_PASSWORD` (for `default_instance`)
 - `AGENTIC_OBS_INSTANCE_<NAME>_PASSWORD` (for named instances, e.g., `AGENTIC_OBS_INSTANCE_STREAM_PC_PASSWORD`)
 

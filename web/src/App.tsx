@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { Activity, BookOpen, Cpu, Gauge, Radio, Circle, Video } from "lucide-react";
 import { api } from "./api";
+import banner from "../../design/brand/tally/banner.jpg";
 import { AudioMixer } from "./components/AudioMixer";
 import { AutomationPanel } from "./components/AutomationPanel";
 import { SceneGrid } from "./components/SceneGrid";
@@ -93,7 +94,7 @@ export const App: React.FC = () => {
   };
 
   return (
-    <div className="min-h-screen bg-[#0b0f17] text-[#e6edf3] flex flex-col">
+    <div className="min-h-screen bg-ink text-chalk flex flex-col">
       <StudioHeader
         version={overview?.version ?? "2.0.0"}
         instances={overview?.instances ?? []}
@@ -121,9 +122,9 @@ export const App: React.FC = () => {
                 sub={currentOBS?.connected ? `${currentOBS.memory_mb.toFixed(0)} MB RAM` : ""}
               />
               <MetricCard
-                icon={<Radio className="w-4 h-4 text-[#ff4664]" />}
+                icon={<Radio className="w-4 h-4 text-signal" />}
                 label="Broadcast"
-                value={currentOBS?.streaming ? "LIVE" : "Standby"}
+                value={currentOBS?.streaming ? "ON AIR" : "Standby"}
                 sub={currentOBS?.streaming_timecode || "Not streaming"}
               />
               <MetricCard
@@ -142,7 +143,7 @@ export const App: React.FC = () => {
                     currentOBS?.recording ? "Stopped recording" : "Started recording",
                   )
                 }
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-[#131926] hover:bg-[#1a2234] border border-[#253047] cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-panel hover:bg-raised border border-line cursor-pointer"
               >
                 <Circle className="w-3.5 h-3.5 text-amber-400" />
                 {currentOBS?.recording ? "Stop Recording" : "Start Recording"}
@@ -151,7 +152,7 @@ export const App: React.FC = () => {
                 onClick={() =>
                   runAction({ type: "toggle_studio_mode", enabled: !studioMode }, "Toggled Studio Mode")
                 }
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-[#131926] hover:bg-[#1a2234] border border-[#253047] cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-panel hover:bg-raised border border-line cursor-pointer"
               >
                 <Video className="w-3.5 h-3.5 text-teal-400" />
                 Studio Mode: {studioMode ? "ON" : "OFF"}
@@ -160,7 +161,7 @@ export const App: React.FC = () => {
                 href="/.well-known/mcp/server-card.json"
                 target="_blank"
                 rel="noreferrer"
-                className="ml-auto inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-mono text-[#8b9bb4] hover:text-white bg-[#131926] border border-[#253047]"
+                className="ml-auto inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-mono text-muted hover:text-chalk bg-panel border border-line"
               >
                 MCP Server Card ↗
               </a>
@@ -201,30 +202,30 @@ export const App: React.FC = () => {
 
         {activeTab === "activity" && (
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-            <div className="rounded-xl border border-[#253047] bg-[#131926] p-4 space-y-3">
-              <h2 className="text-sm font-semibold text-white flex items-center gap-2">
-                <Activity className="w-4 h-4 text-[#ff4664]" /> Action Audit Log
+            <div className="rounded-xl border border-line bg-panel p-4 space-y-3">
+              <h2 className="text-sm font-semibold text-chalk flex items-center gap-2">
+                <Activity className="w-4 h-4 text-signal" /> Action Audit Log
               </h2>
-              <div className="divide-y divide-[#253047] max-h-[500px] overflow-y-auto text-xs">
+              <div className="divide-y divide-line max-h-[500px] overflow-y-auto text-xs">
                 {history.map((h) => (
                   <div key={h.id} className="py-2 flex items-center justify-between gap-2">
                     <div className="min-w-0">
-                      <span className="font-mono text-white">{h.tool_name || h.action}</span>
-                      <span className="text-[#8b9bb4] ml-2">{h.action}</span>
+                      <span className="font-mono text-chalk">{h.tool_name || h.action}</span>
+                      <span className="text-muted ml-2">{h.action}</span>
                     </div>
                     <div className="flex items-center gap-2 shrink-0 font-mono">
-                      <span className={h.success ? "text-teal-400" : "text-rose-400"}>
+                      <span className={h.success ? "text-teal-400" : "text-signal"}>
                         {h.success ? "OK" : "ERR"}
                       </span>
-                      <span className="text-[#8b9bb4]">{h.duration_ms}ms</span>
+                      <span className="text-muted">{h.duration_ms}ms</span>
                     </div>
                   </div>
                 ))}
               </div>
             </div>
 
-            <div className="rounded-xl border border-[#253047] bg-[#131926] p-4 space-y-3">
-              <h2 className="text-sm font-semibold text-white flex items-center gap-2">
+            <div className="rounded-xl border border-line bg-panel p-4 space-y-3">
+              <h2 className="text-sm font-semibold text-chalk flex items-center gap-2">
                 <BookOpen className="w-4 h-4 text-teal-400" /> Documentation
               </h2>
               <div className="flex flex-wrap gap-1.5">
@@ -235,7 +236,7 @@ export const App: React.FC = () => {
                       const res = await api.docHTML(d.name);
                       setActiveDoc({ title: res.title, html: res.html });
                     }}
-                    className="px-2.5 py-1 rounded-md text-xs bg-[#1a2234] hover:bg-[#ff4664] text-white border border-[#253047] cursor-pointer"
+                    className="px-2.5 py-1 rounded-md text-xs bg-raised text-chalk hover:bg-tally hover:text-ink border border-line cursor-pointer"
                   >
                     {d.title}
                   </button>
@@ -243,11 +244,11 @@ export const App: React.FC = () => {
               </div>
               {activeDoc ? (
                 <article
-                  className="prose prose-invert prose-sm max-w-none max-h-[420px] overflow-y-auto border-t border-[#253047] pt-3"
+                  className="studio-doc text-sm max-h-[420px] overflow-auto border-t border-line pt-3"
                   dangerouslySetInnerHTML={{ __html: activeDoc.html }}
                 />
               ) : (
-                <p className="text-xs text-[#8b9bb4]">Select a document above to read embedded canonical docs.</p>
+                <img className="w-full rounded-lg" src={banner} alt="agentic-obs — Your agent on the switcher." />
               )}
             </div>
           </div>
@@ -255,7 +256,7 @@ export const App: React.FC = () => {
       </main>
 
       {toast && (
-        <div className="fixed bottom-4 right-4 px-4 py-2 rounded-lg bg-[#1a2234] border border-[#ff4664]/50 text-xs font-medium text-white shadow-xl">
+        <div className="fixed bottom-4 right-4 px-4 py-2 rounded-lg bg-raised border border-tally/50 text-xs font-medium text-chalk shadow-xl">
           {toast}
         </div>
       )}
@@ -269,12 +270,12 @@ const MetricCard: React.FC<{ icon: React.ReactNode; label: string; value: string
   value,
   sub,
 }) => (
-  <div className="rounded-xl border border-[#253047] bg-[#131926] p-4">
-    <div className="flex items-center justify-between text-xs text-[#8b9bb4] mb-1">
+  <div className="rounded-xl border border-line bg-panel p-4">
+    <div className="flex items-center justify-between text-[11px] uppercase font-mono tracking-wider text-muted mb-2">
       <span>{label}</span>
       {icon}
     </div>
-    <div className="text-xl font-bold tabular-nums text-white">{value}</div>
-    <div className="text-[11px] text-[#8b9bb4] mt-0.5 truncate">{sub}</div>
+    <div className="text-2xl tracking-tight font-bold tabular-nums text-chalk">{value}</div>
+    <div className="text-[11px] text-muted mt-0.5 truncate">{sub}</div>
   </div>
 );

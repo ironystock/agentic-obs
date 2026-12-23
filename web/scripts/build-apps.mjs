@@ -14,6 +14,7 @@ const apps = [
 
 const outRoot = path.resolve("../internal/web/dist/apps");
 fs.mkdirSync(outRoot, { recursive: true });
+const fontLicense = fs.readFileSync("../design/brand/fonts/LICENSE.txt", "utf8");
 
 for (const app of apps) {
   const htmlEntry = path.resolve(`apps/${app.slug}.html`);
@@ -25,9 +26,9 @@ for (const app of apps) {
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>${app.title}</title>
+  <title>agentic-obs — ${app.title}</title>
 </head>
-<body class="bg-[#0b0f17] text-[#e6edf3]">
+<body class="bg-ink text-chalk">
   <div id="root" data-mcp-app="${app.slug}"></div>
   <script type="module" src="/src/mcp-app-entry.tsx"></script>
 </body>
@@ -52,6 +53,9 @@ for (const app of apps) {
   if (fs.existsSync(nestedOut)) {
     fs.renameSync(nestedOut, flatOut);
   }
+  // Keep the license with each standalone bundle sent to an MCP host.
+  const html = fs.readFileSync(flatOut, "utf8");
+  fs.writeFileSync(flatOut, html.replace("</head>", () => `<script type="text/plain" id="font-license">${fontLicense}</script></head>`));
 }
 
 // Clean up generated entry stubs and nested output dir

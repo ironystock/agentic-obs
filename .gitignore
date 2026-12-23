@@ -8,6 +8,17 @@ web/node_modules/
 web/apps/
 web/.vite/
 
+# Only the artwork and fonts used by the app and README belong here.
+/design/brand/*
+!/design/brand/tally/
+/design/brand/tally/*
+!/design/brand/tally/banner.jpg
+!/design/brand/fonts/
+/design/brand/fonts/*
+!/design/brand/fonts/LICENSE.txt
+!/design/brand/fonts/plex-mono.woff2
+!/design/brand/fonts/space-grotesk.woff2
+
 # Release & coverage outputs
 /dist/
 coverage.out

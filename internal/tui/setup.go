@@ -105,7 +105,7 @@ func RunSetupWizard(ctx context.Context, configPath string, secrets config.Secre
 				Description("Stored securely in your OS Keyring (leave empty if OBS auth is disabled)").
 				EchoMode(huh.EchoModePassword).
 				Value(&password),
-		).Title("1. OBS Studio Connection"),
+		).Title(TerminalMark+" agentic-obs  /  1. Connect OBS Studio"),
 		huh.NewGroup(
 			huh.NewSelect[string]().
 				Title("MCP Tool Profile").
@@ -132,8 +132,8 @@ func RunSetupWizard(ctx context.Context, configPath string, secrets config.Secre
 			huh.NewConfirm().
 				Title("Test live OBS WebSocket connection now?").
 				Value(&testConn),
-		).Title("2. MCP & Dashboard Settings"),
-	)
+		).Title(TerminalMark+" agentic-obs  /  2. MCP and dashboard"),
+	).WithTheme(huh.ThemeFunc(setupTheme))
 
 	if err := form.RunWithContext(ctx); err != nil {
 		return nil, err

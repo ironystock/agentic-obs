@@ -49,6 +49,11 @@ archives:
       - README.md
       - LICENSE
       - CHANGELOG.md
+      - design/brand/tally/banner.jpg
+      - design/brand/fonts/LICENSE.txt
+      - design/ARCHITECTURE.md
+      - docs/*.md
+      - examples/*
       - skills/**/*
 
 checksum:
@@ -90,16 +95,20 @@ release:
   prerelease: auto
   mode: replace
   header: |
+    ![agentic-obs — Your agent on the switcher.](https://raw.githubusercontent.com/ironystock/agentic-obs/{{ .Tag }}/design/brand/tally/banner.jpg)
+
     ## agentic-obs {{ .Version }}
 
-    MCP 2026-07-28 Broadcast Controller for OBS Studio (v30–33+, obs-websocket v5.7+).
+    Cue scenes, check audio and capture frames in OBS Studio from your AI client, browser or terminal.
 
     ### Quick Start
     ```bash
     agentic-obs setup
     agentic-obs doctor
-    agentic-obs serve --transport both
+    agentic-obs serve --transport http
     ```
+
+    [Open the local dashboard](http://127.0.0.1:8765/) or [connect your AI client](https://github.com/ironystock/agentic-obs/blob/{{ .Tag }}/docs/QUICKSTART.md).
   footer: |
     ---
     **Full Changelog**: https://github.com/ironystock/agentic-obs/compare/{{ .PreviousTag }}...{{ .Tag }}

@@ -1,20 +1,55 @@
 @import "tailwindcss";
 
-:root {
-  --studio-bg: #0b0f17;
-  --studio-surface: #131926;
-  --studio-card: #1a2234;
-  --studio-border: #253047;
-  --studio-accent: #ff4664;
-  --studio-accent-hover: #ff637d;
-  --studio-emerald: #2dd4bf;
-  --studio-amber: #f59e0b;
-  --studio-text: #e6edf3;
-  --studio-muted: #8b9bb4;
+@font-face {
+  font-family: "Space Grotesk";
+  src: url("../../design/brand/fonts/space-grotesk.woff2") format("woff2");
+  font-weight: 300 700;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "IBM Plex Mono";
+  src: url("../../design/brand/fonts/plex-mono.woff2") format("woff2");
+  font-weight: 500;
+  font-display: swap;
+}
+
+@theme {
+  --font-sans: "Space Grotesk", system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, monospace;
+  --color-ink: #090a0b;
+  --color-panel: #141517;
+  --color-raised: #222326;
+  --color-line: #36373a;
+  --color-tally: #ff4028;
+  --color-signal: #ff806c;
+  --color-chalk: #f7f5ef;
+  --color-muted: #adaeaf;
+}
+
+@layer base {
+  body { color-scheme: dark; }
+  :focus-visible { outline: 2px solid var(--color-signal); outline-offset: 3px; }
+  ::selection { background-color: var(--color-tally); color: var(--color-ink); }
 }
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
+}
+
+.studio-doc {
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+  & :is(h1, h2, h3, h4) { font-weight: 700; margin: 1em 0 .4em; }
+  & h1 { font-size: 1.5em; }
+  & h2 { font-size: 1.25em; }
+  & :is(p, pre, ul, ol, table, blockquote) { margin-bottom: .9em; }
+  & :is(ul, ol) { padding-left: 1.5em; list-style: revert; }
+  & a { color: var(--color-signal); text-decoration: underline; }
+  & blockquote { padding-left: 1em; border-left: 3px solid var(--color-tally); }
+  & pre { background: var(--color-ink); padding: .8em; overflow-x: auto; }
+  & code { font-size: .9em; }
+  & :is(td, th) { padding: .4em; border: 1px solid var(--color-line); text-align: left; }
 }
 
 input[type="range"].studio-fader {
@@ -22,8 +57,7 @@ input[type="range"].studio-fader {
   appearance: none;
   height: 6px;
   border-radius: 9999px;
-  background: linear-gradient(90deg, #2dd4bf 0%, #f59e0b 72%, #ff4664 100%);
-  outline: none;
+  background: linear-gradient(90deg, #2dd4bf 0%, #f59e0b 72%, var(--color-tally) 100%);
 }
 
 input[type="range"].studio-fader::-webkit-slider-thumb {
@@ -32,8 +66,8 @@ input[type="range"].studio-fader::-webkit-slider-thumb {
   width: 16px;
   height: 16px;
   border-radius: 50%;
-  background: #f8fafc;
-  border: 2px solid #0b0f17;
+  background: var(--color-chalk);
+  border: 2px solid var(--color-ink);
   box-shadow: 0 2px 6px rgba(0, 0, 0, 0.45);
   cursor: pointer;
 }
@@ -42,7 +76,7 @@ input[type="range"].studio-fader::-moz-range-thumb {
   width: 16px;
   height: 16px;
   border-radius: 50%;
-  background: #f8fafc;
-  border: 2px solid #0b0f17;
+  background: var(--color-chalk);
+  border: 2px solid var(--color-ink);
   cursor: pointer;
 }
