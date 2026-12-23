@@ -1,0 +1,6 @@
+name: "agentic-obs CodeQL config"
+
+# Analyze authored source code (web/src/**, internal/**, cmd/**) and exclude
+# generated/minified Vite production bundles embedded in internal/web/dist/.
+paths-ignore:
+  - internal/web/dist
