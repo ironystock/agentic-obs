@@ -1,0 +1,48 @@
+@import "tailwindcss";
+
+:root {
+  --studio-bg: #0b0f17;
+  --studio-surface: #131926;
+  --studio-card: #1a2234;
+  --studio-border: #253047;
+  --studio-accent: #ff4664;
+  --studio-accent-hover: #ff637d;
+  --studio-emerald: #2dd4bf;
+  --studio-amber: #f59e0b;
+  --studio-text: #e6edf3;
+  --studio-muted: #8b9bb4;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+input[type="range"].studio-fader {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 6px;
+  border-radius: 9999px;
+  background: linear-gradient(90deg, #2dd4bf 0%, #f59e0b 72%, #ff4664 100%);
+  outline: none;
+}
+
+input[type="range"].studio-fader::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #f8fafc;
+  border: 2px solid #0b0f17;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.45);
+  cursor: pointer;
+}
+
+input[type="range"].studio-fader::-moz-range-thumb {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #f8fafc;
+  border: 2px solid #0b0f17;
+  cursor: pointer;
+}

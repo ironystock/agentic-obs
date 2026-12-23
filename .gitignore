@@ -1,7 +1,7 @@
 /.claude/**
-agentic-obs
-agentic-obs.exe
-agentic-obs-*
+/agentic-obs
+/agentic-obs.exe
+/agentic-obs-*
 
 # Node dependencies (embedded built assets live in internal/web/dist)
 web/node_modules/

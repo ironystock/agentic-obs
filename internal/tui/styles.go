@@ -1,113 +1,138 @@
+// Package tui provides the Charm v2 live terminal dashboard and interactive
+// onboarding wizard for agentic-obs v2.
 package tui
 
-import "github.com/charmbracelet/lipgloss"
+import (
+	"image/color"
 
-// Color palette - Pink/magenta accent theme
-var (
-	colorAccent    = lipgloss.Color("205") // Pink/magenta (primary)
-	colorSuccess   = lipgloss.Color("82")  // Green
-	colorError     = lipgloss.Color("196") // Red
-	colorWarning   = lipgloss.Color("214") // Orange
-	colorMuted     = lipgloss.Color("241") // Gray (help text)
-	colorSubtle    = lipgloss.Color("245") // Light gray (labels)
-	colorText      = lipgloss.Color("252") // Near white (values)
-	colorBorder    = lipgloss.Color("240") // Border gray
-	colorHighlight = lipgloss.Color("236") // Background highlight
-	colorDim       = lipgloss.Color("239") // Dimmed text (timestamps)
+	"charm.land/lipgloss/v2"
 )
 
-// Shared styles
-var (
-	// Text styles
-	styleTitle   = lipgloss.NewStyle().Bold(true).Foreground(colorAccent)
-	styleLabel   = lipgloss.NewStyle().Foreground(colorSubtle).Width(20)
-	styleValue   = lipgloss.NewStyle().Foreground(colorText)
-	styleSuccess = lipgloss.NewStyle().Foreground(colorSuccess)
-	styleError   = lipgloss.NewStyle().Foreground(colorError)
-	styleWarning = lipgloss.NewStyle().Foreground(colorWarning)
-	styleMuted   = lipgloss.NewStyle().Foreground(colorMuted)
-	styleDim     = lipgloss.NewStyle().Foreground(colorDim)
+// Styles holds the Broadcast Control Room Lip Gloss v2 theme.
+type Styles struct {
+	IsDark bool
 
-	// Container styles
-	styleBox = lipgloss.NewStyle().
+	Accent  color.Color
+	Teal    color.Color
+	Amber   color.Color
+	Rose    color.Color
+	Muted   color.Color
+	Text    color.Color
+	Surface color.Color
+	Border  color.Color
+
+	HeaderBar  lipgloss.Style
+	TabActive  lipgloss.Style
+	TabIdle    lipgloss.Style
+	Card       lipgloss.Style
+	CardActive lipgloss.Style
+	Title      lipgloss.Style
+	Label      lipgloss.Style
+	Value      lipgloss.Style
+	BadgeLive  lipgloss.Style
+	BadgePrev  lipgloss.Style
+	BadgeRec   lipgloss.Style
+	BadgeMuted lipgloss.Style
+	Selected   lipgloss.Style
+	HelpBar    lipgloss.Style
+	Toast      lipgloss.Style
+}
+
+// NewStyles constructs adaptive Broadcast Control Room styles for dark or light terminals.
+func NewStyles(isDark bool) Styles {
+	ld := lipgloss.LightDark(isDark)
+
+	accent := ld(lipgloss.Color("#E11D48"), lipgloss.Color("#FF4664"))
+	teal := ld(lipgloss.Color("#0D9488"), lipgloss.Color("#14B8A6"))
+	amber := ld(lipgloss.Color("#D97706"), lipgloss.Color("#F59E0B"))
+	rose := ld(lipgloss.Color("#BE123C"), lipgloss.Color("#FB7185"))
+	muted := ld(lipgloss.Color("#64748B"), lipgloss.Color("#8B9BB4"))
+	text := ld(lipgloss.Color("#0F172A"), lipgloss.Color("#E6EDF3"))
+	surface := ld(lipgloss.Color("#F1F5F9"), lipgloss.Color("#131926"))
+	border := ld(lipgloss.Color("#CBD5E1"), lipgloss.Color("#253047"))
+	onAccent := lipgloss.Color("#FFFFFF")
+
+	return Styles{
+		IsDark:  isDark,
+		Accent:  accent,
+		Teal:    teal,
+		Amber:   amber,
+		Rose:    rose,
+		Muted:   muted,
+		Text:    text,
+		Surface: surface,
+		Border:  border,
+
+		HeaderBar: lipgloss.NewStyle().
+			Background(surface).
+			Foreground(text).
+			Padding(0, 1).
+			Bold(true),
+
+		TabActive: lipgloss.NewStyle().
+			Background(accent).
+			Foreground(onAccent).
+			Padding(0, 1).
+			Bold(true),
+
+		TabIdle: lipgloss.NewStyle().
+			Foreground(muted).
+			Padding(0, 1),
+
+		Card: lipgloss.NewStyle().
 			Border(lipgloss.RoundedBorder()).
-			BorderForeground(colorBorder).
-			Padding(1, 2)
+			BorderForeground(border).
+			Padding(0, 1),
 
-	// Tab styles
-	styleTabActive = lipgloss.NewStyle().
-			Bold(true).
-			Foreground(colorAccent).
-			Background(colorHighlight).
-			Padding(0, 2)
-	styleTabInactive = lipgloss.NewStyle().
-				Foreground(colorSubtle).
-				Padding(0, 2)
-	styleTabSeparator = lipgloss.NewStyle().
-				Foreground(colorBorder)
-
-	// Header styles
-	styleHeader = lipgloss.NewStyle().
-			Bold(true).
-			Foreground(colorAccent)
-	styleHeaderBox = lipgloss.NewStyle().
+		CardActive: lipgloss.NewStyle().
 			Border(lipgloss.RoundedBorder()).
-			BorderForeground(colorAccent).
-			Padding(0, 1)
+			BorderForeground(accent).
+			Padding(0, 1),
 
-	// Table styles
-	styleTableHeader = lipgloss.NewStyle().
-				Bold(true).
-				Foreground(colorSubtle)
-	styleTableRow = lipgloss.NewStyle().
-			Foreground(colorText)
-	styleTableRowAlt = lipgloss.NewStyle().
-				Foreground(colorText).
-				Background(lipgloss.Color("235"))
+		Title: lipgloss.NewStyle().
+			Foreground(text).
+			Bold(true),
 
-	// Help bar styles
-	styleHelpKey = lipgloss.NewStyle().
-			Foreground(colorAccent)
-	styleHelpText = lipgloss.NewStyle().
-			Foreground(colorMuted)
-)
+		Label: lipgloss.NewStyle().
+			Foreground(muted),
 
-// Status indicator characters
-const (
-	StatusConnected    = "●"
-	StatusDisconnected = "○"
-	StatusConnecting   = "◐"
-)
+		Value: lipgloss.NewStyle().
+			Foreground(text).
+			Bold(true),
 
-// Tab icons
-const (
-	TabIconStatus  = "📊"
-	TabIconConfig  = "⚙️"
-	TabIconHistory = "📜"
-	TabIconDocs    = "📖"
-)
+		BadgeLive: lipgloss.NewStyle().
+			Background(accent).
+			Foreground(onAccent).
+			Padding(0, 1).
+			Bold(true),
 
-// Layout constants
-const (
-	// Box and container offsets
-	boxWidthOffset    = 4  // Offset for box width from terminal width
-	headerWidthOffset = 2  // Offset for header box width
-	headerSpacing     = 6  // Spacing offset in header
-	tablePadding      = 12 // Padding/border offset for table width
-	columnSpacing     = 6  // Spacing between table columns
+		BadgePrev: lipgloss.NewStyle().
+			Background(teal).
+			Foreground(lipgloss.Color("#042F2E")).
+			Padding(0, 1).
+			Bold(true),
 
-	// Table column widths
-	colWidthTimestamp = 19 // "2006-01-02 15:04:05"
-	colWidthStatus    = 6  // "OK" or "FAIL"
-	colWidthDuration  = 10 // "12345ms"
-	colWidthToolMin   = 15 // Minimum tool column width
-	ellipsisLen       = 3  // Length of "..."
+		BadgeRec: lipgloss.NewStyle().
+			Background(amber).
+			Foreground(lipgloss.Color("#1C1917")).
+			Padding(0, 1).
+			Bold(true),
 
-	// View dimensions
-	uiChromeHeight = 18 // Height used by header, tabs, help bar
-	minVisibleRows = 5  // Minimum rows to show in history
-	scrollMargin   = 10 // Margin for scroll detection
+		BadgeMuted: lipgloss.NewStyle().
+			Background(border).
+			Foreground(muted).
+			Padding(0, 1),
 
-	// Data limits
-	historyFetchLimit = 50 // Number of history records to fetch
-)
+		Selected: lipgloss.NewStyle().
+			Foreground(accent).
+			Bold(true),
+
+		HelpBar: lipgloss.NewStyle().
+			Foreground(muted).
+			Padding(0, 1),
+
+		Toast: lipgloss.NewStyle().
+			Foreground(teal).
+			Bold(true),
+	}
+}
