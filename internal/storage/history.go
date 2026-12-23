@@ -7,265 +7,145 @@ import (
 	"time"
 )
 
-// ActionRecord represents a single action in the history log.
+// ActionRecord tracks an audited MCP or Web UI tool invocation.
 type ActionRecord struct {
 	ID         int64     `json:"id"`
+	Instance   string    `json:"instance"`
 	Action     string    `json:"action"`
 	ToolName   string    `json:"tool_name,omitempty"`
 	Input      string    `json:"input,omitempty"`
 	Output     string    `json:"output,omitempty"`
 	Success    bool      `json:"success"`
-	DurationMs int64     `json:"duration_ms,omitempty"`
+	DurationMs int64     `json:"duration_ms"`
 	CreatedAt  time.Time `json:"created_at"`
 }
 
-// RecordAction adds a new action to the history log.
-func (db *DB) RecordAction(ctx context.Context, record ActionRecord) (int64, error) {
-	db.mu.RLock()
-	defer db.mu.RUnlock()
-
-	successInt := 0
-	if record.Success {
-		successInt = 1
-	}
-
-	result, err := db.conn.ExecContext(ctx,
-		`INSERT INTO action_history (action, tool_name, input, output, success, duration_ms, created_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		record.Action,
-		record.ToolName,
-		record.Input,
-		record.Output,
-		successInt,
-		record.DurationMs,
-		time.Now(),
-	)
-	if err != nil {
-		return 0, fmt.Errorf("failed to record action: %w", err)
-	}
-
-	id, err := result.LastInsertId()
-	if err != nil {
-		return 0, fmt.Errorf("failed to get action ID: %w", err)
-	}
-
-	return id, nil
+// ActionStats aggregates audit history metrics.
+type ActionStats struct {
+	TotalActions      int64           `json:"total_actions"`
+	SuccessfulActions int64           `json:"successful_actions"`
+	FailedActions     int64           `json:"failed_actions"`
+	AvgDurationMs     float64         `json:"avg_duration_ms"`
+	TopTools          []ToolCountStat `json:"top_tools"`
 }
 
-// GetRecentActions retrieves the most recent actions from history.
-// limit specifies maximum number of records to return (0 = use default of 100).
-func (db *DB) GetRecentActions(ctx context.Context, limit int) ([]ActionRecord, error) {
+// ToolCountStat holds invocation frequency for a single tool.
+type ToolCountStat struct {
+	ToolName string `json:"tool_name"`
+	Count    int64  `json:"count"`
+}
+
+// RecordAction writes an audit entry into action_history.
+func (db *DB) RecordAction(ctx context.Context, rec ActionRecord) (int64, error) {
 	db.mu.RLock()
 	defer db.mu.RUnlock()
 
-	if limit <= 0 {
+	rec.Instance = defaultInstance(rec.Instance)
+	success := 0
+	if rec.Success {
+		success = 1
+	}
+
+	res, err := db.conn.ExecContext(ctx, `
+		INSERT INTO action_history (instance, action, tool_name, input, output, success, duration_ms, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+	`, rec.Instance, rec.Action, rec.ToolName, rec.Input, rec.Output, success, rec.DurationMs)
+	if err != nil {
+		return 0, fmt.Errorf("record action: %w", err)
+	}
+	return res.LastInsertId()
+}
+
+// ListRecentActions returns recent action records optionally filtered by toolName.
+func (db *DB) ListRecentActions(ctx context.Context, toolName string, limit int) ([]ActionRecord, error) {
+	db.mu.RLock()
+	defer db.mu.RUnlock()
+
+	if limit <= 0 || limit > 500 {
 		limit = 100
 	}
 
-	rows, err := db.conn.QueryContext(ctx,
-		`SELECT id, action, tool_name, input, output, success, duration_ms, created_at
-		 FROM action_history
-		 ORDER BY created_at DESC
-		 LIMIT ?`,
-		limit,
-	)
-	if err != nil {
-		return nil, fmt.Errorf("failed to query action history: %w", err)
-	}
-	defer rows.Close()
-
-	return scanActionRecords(rows)
-}
-
-// GetActionsByTool retrieves actions filtered by tool name.
-func (db *DB) GetActionsByTool(ctx context.Context, toolName string, limit int) ([]ActionRecord, error) {
-	db.mu.RLock()
-	defer db.mu.RUnlock()
-
-	if limit <= 0 {
-		limit = 100
-	}
-
-	rows, err := db.conn.QueryContext(ctx,
-		`SELECT id, action, tool_name, input, output, success, duration_ms, created_at
-		 FROM action_history
-		 WHERE tool_name = ?
-		 ORDER BY created_at DESC
-		 LIMIT ?`,
-		toolName,
-		limit,
-	)
-	if err != nil {
-		return nil, fmt.Errorf("failed to query actions by tool: %w", err)
-	}
-	defer rows.Close()
-
-	return scanActionRecords(rows)
-}
-
-// GetActionsSince retrieves actions since a given time.
-func (db *DB) GetActionsSince(ctx context.Context, since time.Time, limit int) ([]ActionRecord, error) {
-	db.mu.RLock()
-	defer db.mu.RUnlock()
-
-	if limit <= 0 {
-		limit = 100
-	}
-
-	rows, err := db.conn.QueryContext(ctx,
-		`SELECT id, action, tool_name, input, output, success, duration_ms, created_at
-		 FROM action_history
-		 WHERE created_at >= ?
-		 ORDER BY created_at DESC
-		 LIMIT ?`,
-		since,
-		limit,
-	)
-	if err != nil {
-		return nil, fmt.Errorf("failed to query actions since time: %w", err)
-	}
-	defer rows.Close()
-
-	return scanActionRecords(rows)
-}
-
-// GetActionStats returns statistics about recorded actions.
-func (db *DB) GetActionStats(ctx context.Context) (map[string]interface{}, error) {
-	db.mu.RLock()
-	defer db.mu.RUnlock()
-
-	stats := make(map[string]interface{})
-
-	// Total count
-	var total int64
-	err := db.conn.QueryRowContext(ctx, "SELECT COUNT(*) FROM action_history").Scan(&total)
-	if err != nil {
-		return nil, fmt.Errorf("failed to count actions: %w", err)
-	}
-	stats["total_actions"] = total
-
-	// Success count
-	var successCount int64
-	err = db.conn.QueryRowContext(ctx, "SELECT COUNT(*) FROM action_history WHERE success = 1").Scan(&successCount)
-	if err != nil {
-		return nil, fmt.Errorf("failed to count successful actions: %w", err)
-	}
-	stats["successful_actions"] = successCount
-	stats["failed_actions"] = total - successCount
-
-	// Average duration
-	var avgDuration sql.NullFloat64
-	err = db.conn.QueryRowContext(ctx, "SELECT AVG(duration_ms) FROM action_history WHERE duration_ms > 0").Scan(&avgDuration)
-	if err != nil {
-		return nil, fmt.Errorf("failed to calculate average duration: %w", err)
-	}
-	if avgDuration.Valid {
-		stats["avg_duration_ms"] = avgDuration.Float64
+	var rows *sql.Rows
+	var err error
+	if toolName != "" {
+		rows, err = db.conn.QueryContext(ctx, `
+			SELECT id, instance, action, tool_name, input, output, success, duration_ms, created_at
+			FROM action_history WHERE tool_name = ?
+			ORDER BY created_at DESC, id DESC LIMIT ?
+		`, toolName, limit)
 	} else {
-		stats["avg_duration_ms"] = 0
+		rows, err = db.conn.QueryContext(ctx, `
+			SELECT id, instance, action, tool_name, input, output, success, duration_ms, created_at
+			FROM action_history ORDER BY created_at DESC, id DESC LIMIT ?
+		`, limit)
 	}
-
-	// Most used tools (top 5)
-	rows, err := db.conn.QueryContext(ctx,
-		`SELECT tool_name, COUNT(*) as count
-		 FROM action_history
-		 WHERE tool_name IS NOT NULL AND tool_name != ''
-		 GROUP BY tool_name
-		 ORDER BY count DESC
-		 LIMIT 5`)
 	if err != nil {
-		return nil, fmt.Errorf("failed to query top tools: %w", err)
+		return nil, fmt.Errorf("list actions: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
-	topTools := make([]map[string]interface{}, 0)
+	out := make([]ActionRecord, 0)
 	for rows.Next() {
-		var toolName string
-		var count int64
-		if err := rows.Scan(&toolName, &count); err != nil {
-			continue
+		var r ActionRecord
+		var success int
+		var createdAt string
+		if err := rows.Scan(&r.ID, &r.Instance, &r.Action, &r.ToolName, &r.Input, &r.Output, &success, &r.DurationMs, &createdAt); err != nil {
+			return nil, fmt.Errorf("scan action: %w", err)
 		}
-		topTools = append(topTools, map[string]interface{}{
-			"tool_name": toolName,
-			"count":     count,
-		})
+		r.Success = success == 1
+		r.CreatedAt = parseTimestamp(createdAt)
+		out = append(out, r)
 	}
-	stats["top_tools"] = topTools
-
-	return stats, nil
+	return out, rows.Err()
 }
 
-// ClearOldActions removes actions older than the specified duration.
-// Returns the number of deleted records.
+// GetActionStats computes summary statistics over action_history.
+func (db *DB) GetActionStats(ctx context.Context) (*ActionStats, error) {
+	db.mu.RLock()
+	defer db.mu.RUnlock()
+
+	stats := &ActionStats{TopTools: []ToolCountStat{}}
+	var avg sql.NullFloat64
+	if err := db.conn.QueryRowContext(ctx, `
+		SELECT
+			COUNT(*),
+			COALESCE(SUM(CASE WHEN success = 1 THEN 1 ELSE 0 END), 0),
+			AVG(CASE WHEN duration_ms > 0 THEN duration_ms END)
+		FROM action_history
+	`).Scan(&stats.TotalActions, &stats.SuccessfulActions, &avg); err != nil {
+		return nil, fmt.Errorf("query action stats: %w", err)
+	}
+	stats.FailedActions = stats.TotalActions - stats.SuccessfulActions
+	if avg.Valid {
+		stats.AvgDurationMs = avg.Float64
+	}
+
+	rows, err := db.conn.QueryContext(ctx, `
+		SELECT tool_name, COUNT(*) AS cnt
+		FROM action_history WHERE tool_name != ''
+		GROUP BY tool_name ORDER BY cnt DESC LIMIT 10
+	`)
+	if err != nil {
+		return nil, fmt.Errorf("query top tools: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var item ToolCountStat
+		if err := rows.Scan(&item.ToolName, &item.Count); err == nil {
+			stats.TopTools = append(stats.TopTools, item)
+		}
+	}
+	return stats, rows.Err()
+}
+
+// ClearOldActions removes action history entries older than olderThan.
 func (db *DB) ClearOldActions(ctx context.Context, olderThan time.Duration) (int64, error) {
 	db.mu.RLock()
 	defer db.mu.RUnlock()
-
-	cutoff := time.Now().Add(-olderThan)
-
-	result, err := db.conn.ExecContext(ctx,
-		"DELETE FROM action_history WHERE created_at < ?",
-		cutoff,
-	)
+	cutoff := time.Now().UTC().Add(-olderThan).Format(time.DateTime)
+	res, err := db.conn.ExecContext(ctx, `DELETE FROM action_history WHERE created_at < ?`, cutoff)
 	if err != nil {
-		return 0, fmt.Errorf("failed to delete old actions: %w", err)
+		return 0, fmt.Errorf("clear old actions: %w", err)
 	}
-
-	count, err := result.RowsAffected()
-	if err != nil {
-		return 0, fmt.Errorf("failed to get deleted count: %w", err)
-	}
-
-	return count, nil
-}
-
-// scanActionRecords helper to scan rows into ActionRecord slice.
-func scanActionRecords(rows *sql.Rows) ([]ActionRecord, error) {
-	var records []ActionRecord
-
-	for rows.Next() {
-		var r ActionRecord
-		var toolName, input, output sql.NullString
-		var durationMs sql.NullInt64
-		var success int
-		var createdAt string
-
-		err := rows.Scan(
-			&r.ID,
-			&r.Action,
-			&toolName,
-			&input,
-			&output,
-			&success,
-			&durationMs,
-			&createdAt,
-		)
-		if err != nil {
-			return nil, fmt.Errorf("failed to scan action record: %w", err)
-		}
-
-		r.ToolName = toolName.String
-		r.Input = input.String
-		r.Output = output.String
-		r.Success = success == 1
-		if durationMs.Valid {
-			r.DurationMs = durationMs.Int64
-		}
-
-		// Parse timestamp - handle multiple SQLite formats
-		parsedTime, err := parseTimestamp(createdAt)
-		if err != nil {
-			r.CreatedAt = time.Now() // Fallback
-		} else {
-			r.CreatedAt = parsedTime
-		}
-
-		records = append(records, r)
-	}
-
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("error iterating action records: %w", err)
-	}
-
-	return records, nil
+	return res.RowsAffected()
 }

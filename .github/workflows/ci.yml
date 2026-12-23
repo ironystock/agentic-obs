@@ -1,0 +1,137 @@
+name: CI
+
+on:
+  push:
+    branches: [main, v2]
+  pull_request:
+    branches: [main, v2]
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  web:
+    name: Web SPA & MCP Apps
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install, Typecheck, and Build
+        working-directory: web
+        run: |
+          npm ci
+          npm run typecheck
+          npm run build
+
+      - name: Audit high/critical npm advisories
+        working-directory: web
+        run: npm audit --omit=dev --audit-level=high
+
+      - name: Upload built web dist
+        uses: actions/upload-artifact@v7
+        with:
+          name: web-dist
+          path: internal/web/dist
+          retention-days: 1
+
+  test:
+    name: Go Build & Test (${{ matrix.os }})
+    needs: web
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: web-dist
+          path: internal/web/dist
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Verify Go modules
+        run: go mod verify
+
+      - name: Build v2 binary & CLI smoke test
+        shell: bash
+        run: |
+          EXT=""
+          if [ "${{ runner.os }}" = "Windows" ]; then EXT=".exe"; fi
+          go build -v -o "agentic-obs${EXT}" ./cmd/agentic-obs
+          "./agentic-obs${EXT}" version --json
+          "./agentic-obs${EXT}" doctor --json --skip-obs
+          rm -f "agentic-obs${EXT}"
+
+      - name: Run go vet
+        run: go vet ./...
+
+      - name: Run tests
+        shell: bash
+        run: |
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            go test -count=1 -v -cover ./...
+          else
+            CGO_ENABLED=1 go test -count=1 -v -race -coverprofile=coverage.out ./...
+            go tool cover -func=coverage.out | tail -n 1
+          fi
+
+  lint:
+    name: Lint, Hygiene & Vulnerability Scan
+    needs: web
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: web-dist
+          path: internal/web/dist
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Check formatting
+        run: |
+          UNFORMATTED=$(gofmt -l .)
+          if [ -n "$UNFORMATTED" ]; then
+            echo "Unformatted Go files:"
+            echo "$UNFORMATTED"
+            exit 1
+          fi
+
+      - name: Verify MCP stdio purity & zero deprecated deps
+        run: |
+          if grep -rn --include='*.go' --exclude='*_test.go' 'fmt\.Print' internal/; then
+            echo "ERROR: fmt.Print* found in internal/ — use log/slog (stderr) or explicit io.Writer."
+            exit 1
+          fi
+          if grep -Eq 'mcpui-go|charmbracelet/(bubbletea|bubbles|lipgloss|glamour|huh|fang)' go.mod; then
+            echo "ERROR: deprecated v1 dependency found in go.mod."
+            exit 1
+          fi
+
+      - name: golangci-lint (v2)
+        uses: golangci/golangci-lint-action@v9
+        with:
+          version: latest
+
+      - name: govulncheck
+        run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...

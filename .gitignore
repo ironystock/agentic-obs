@@ -1,7 +1,19 @@
 /.claude/**
-agentic-obs.exe
+/agentic-obs
+/agentic-obs.exe
+/agentic-obs-*
 
-# MCP project files
+# Node dependencies (embedded built assets live in internal/web/dist)
+web/node_modules/
+web/apps/
+web/.vite/
+
+# Release & coverage outputs
+/dist/
+coverage.out
+coverage.html
+
+# MCP bundle files
 manifest.json
 *.mcpb
 

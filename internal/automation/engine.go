@@ -2,136 +2,378 @@ package automation
 
 import (
 	"context"
-	"log"
+	"fmt"
+	"log/slog"
 	"sort"
 	"sync"
 	"sync/atomic"
 	"time"
 
-	"github.com/ironystock/agentic-obs/internal/storage"
+	"github.com/ironystock/agentic-obs/v2/internal/obs"
+	"github.com/ironystock/agentic-obs/v2/internal/storage"
 )
 
-// Default retention policy for execution history. Operators can override
-// at runtime via SetExecutionRetention / SetRetentionSweepInterval.
-const (
-	defaultExecutionRetention     = 30 * 24 * time.Hour // keep 30 days
-	defaultRetentionSweepInterval = 1 * time.Hour       // sweep hourly
-)
+// Options configures the AutomationEngine.
+type Options struct {
+	ExecutionRetention     time.Duration
+	RetentionSweepInterval time.Duration
+	EventBufferSize        int
+	Logger                 *slog.Logger
+}
 
-// AutomationEngine manages automation rules and their execution.
-type AutomationEngine struct {
+// Engine evaluates OBS events and cron schedules, executing matching rules with
+// dispatch-time cooldown enforcement, graceful WaitGroup shutdown, and retention sweeps.
+type Engine struct {
 	mu        sync.RWMutex
 	ctx       context.Context
 	cancel    context.CancelFunc
-	storage   *storage.DB
+	db        *storage.DB
+	obsMgr    *obs.Manager
 	executor  *Executor
 	scheduler *ScheduleManager
+	logger    *slog.Logger
 
-	rules     map[int64]*Rule     // In-memory rule cache
-	cooldowns map[int64]time.Time // Last execution time per rule
+	rules     map[int64]*Rule
+	cooldowns map[int64]time.Time
 
-	eventChan chan EventPayload
-	wg        sync.WaitGroup // Tracks in-flight processEvents + executeRule goroutines
+	eventChan chan obs.Event
+	unsubBus  func()
+	wg        sync.WaitGroup
 	running   bool
 
-	// droppedEvents counts events discarded because eventChan was full.
-	// Accessed via sync/atomic so callers don't need to hold e.mu.
-	droppedEvents atomic.Uint64
-
-	// Retention sweep configuration. Guarded by e.mu.
+	droppedEvents          atomic.Uint64
 	executionRetention     time.Duration
 	retentionSweepInterval time.Duration
 }
 
-// NewAutomationEngine creates a new automation engine.
-func NewAutomationEngine(db *storage.DB, obsClient OBSClient) *AutomationEngine {
-	ctx, cancel := context.WithCancel(context.Background())
-
-	engine := &AutomationEngine{
-		ctx:                    ctx,
-		cancel:                 cancel,
-		storage:                db,
-		executor:               NewExecutor(obsClient),
-		rules:                  make(map[int64]*Rule),
-		cooldowns:              make(map[int64]time.Time),
-		eventChan:              make(chan EventPayload, 100),
-		executionRetention:     defaultExecutionRetention,
-		retentionSweepInterval: defaultRetentionSweepInterval,
+// NewEngine constructs a new Automation Engine wired to SQLite storage and the multi-instance OBS Manager.
+func NewEngine(db *storage.DB, obsMgr *obs.Manager, opts Options) *Engine {
+	if opts.ExecutionRetention <= 0 {
+		opts.ExecutionRetention = 30 * 24 * time.Hour
+	}
+	if opts.RetentionSweepInterval <= 0 {
+		opts.RetentionSweepInterval = time.Hour
+	}
+	if opts.EventBufferSize <= 0 {
+		opts.EventBufferSize = 256
+	}
+	if opts.Logger == nil {
+		opts.Logger = slog.Default()
 	}
 
-	return engine
+	return &Engine{
+		db:                     db,
+		obsMgr:                 obsMgr,
+		executor:               NewExecutor(obsMgr, opts.Logger),
+		logger:                 opts.Logger.With("component", "automation.engine"),
+		rules:                  make(map[int64]*Rule),
+		cooldowns:              make(map[int64]time.Time),
+		eventChan:              make(chan obs.Event, opts.EventBufferSize),
+		executionRetention:     opts.ExecutionRetention,
+		retentionSweepInterval: opts.RetentionSweepInterval,
+	}
 }
 
-// Start loads rules and begins processing events.
-func (e *AutomationEngine) Start() error {
+// Start loads enabled rules, subscribes to the OBS EventBus, and starts scheduler + sweeper goroutines.
+func (e *Engine) Start(parentCtx context.Context) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-
 	if e.running {
 		return nil
 	}
 
-	// Load enabled rules from storage
-	if err := e.loadRulesLocked(); err != nil {
+	e.ctx, e.cancel = context.WithCancel(parentCtx)
+	if err := e.loadRulesLocked(e.ctx); err != nil {
 		return err
 	}
 
-	// Start scheduler
-	e.scheduler = NewScheduleManager(e.executeScheduledRule)
+	e.scheduler = NewScheduleManager(e.executeScheduledRule, e.logger)
 	e.scheduler.Start()
-
-	// Schedule all schedule-type rules
-	for _, rule := range e.rules {
-		if rule.Enabled && rule.TriggerType == TriggerTypeSchedule {
-			if err := e.scheduler.Schedule(rule); err != nil {
-				log.Printf("[Automation] Warning: failed to schedule rule '%s': %v", rule.Name, err)
+	for _, r := range e.rules {
+		if r.Enabled && r.TriggerType == TriggerTypeSchedule {
+			if err := e.scheduler.Schedule(r); err != nil {
+				e.logger.Warn("failed to schedule automation rule", "rule", r.Name, "error", err)
 			}
 		}
 	}
 
-	// Start event processing goroutine
+	// Bridge OBS EventBus -> internal bounded eventChan.
+	if e.obsMgr != nil && e.obsMgr.Bus() != nil {
+		busCh, unsub := e.obsMgr.Bus().Subscribe(cap(e.eventChan))
+		e.unsubBus = unsub
+		e.wg.Add(1)
+		go e.bridgeBus(busCh)
+	}
+
 	e.wg.Add(1)
 	go e.processEvents()
 
-	// Start retention sweeper
 	e.wg.Add(1)
 	go e.retentionSweeper()
 
 	e.running = true
-	log.Printf("[Automation] Engine started with %d rules", len(e.rules))
+	e.logger.Info("automation engine started", "rules", len(e.rules))
 	return nil
 }
 
-// SetExecutionRetention overrides how long execution history is kept
-// before the background sweeper deletes it. Must be called before Start
-// or the next sweep tick will use the new value.
-func (e *AutomationEngine) SetExecutionRetention(d time.Duration) {
+// Stop gracefully shuts down the engine and waits for all in-flight rule executions.
+func (e *Engine) Stop() {
 	e.mu.Lock()
-	e.executionRetention = d
-	e.mu.Unlock()
-}
-
-// SetRetentionSweepInterval overrides how often the retention sweeper
-// runs. Must be called before Start; changes after Start do not
-// reschedule the current ticker.
-func (e *AutomationEngine) SetRetentionSweepInterval(d time.Duration) {
-	e.mu.Lock()
-	e.retentionSweepInterval = d
-	e.mu.Unlock()
-}
-
-// retentionSweeper periodically purges old rule_executions records.
-func (e *AutomationEngine) retentionSweeper() {
-	defer e.wg.Done()
-
-	e.mu.RLock()
-	interval := e.retentionSweepInterval
-	e.mu.RUnlock()
-	if interval <= 0 {
+	if !e.running {
+		e.mu.Unlock()
 		return
 	}
+	e.running = false
+	cancel := e.cancel
+	unsub := e.unsubBus
+	sched := e.scheduler
+	e.mu.Unlock()
 
-	ticker := time.NewTicker(interval)
+	if unsub != nil {
+		unsub()
+	}
+	if cancel != nil {
+		cancel()
+	}
+	if sched != nil {
+		sched.Stop()
+	}
+	e.wg.Wait()
+	e.logger.Info("automation engine stopped")
+}
+
+// IsRunning reports whether the engine is active.
+func (e *Engine) IsRunning() bool {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.running
+}
+
+// HandleEvent submits an OBS event directly into the engine's non-blocking queue.
+func (e *Engine) HandleEvent(ev obs.Event) {
+	if ev.Timestamp.IsZero() {
+		ev.Timestamp = time.Now().UTC()
+	}
+	select {
+	case e.eventChan <- ev:
+	default:
+		dropped := e.droppedEvents.Add(1)
+		e.logger.Warn("automation event queue full; dropping event", "type", ev.Type, "dropped_total", dropped)
+	}
+}
+
+// DroppedEventsTotal returns cumulative dropped events due to queue saturation.
+func (e *Engine) DroppedEventsTotal() uint64 {
+	return e.droppedEvents.Load()
+}
+
+// ReloadRules refreshes the in-memory rule cache and cron schedules from SQLite.
+func (e *Engine) ReloadRules(ctx context.Context) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	if err := e.loadRulesLocked(ctx); err != nil {
+		return err
+	}
+	if e.scheduler != nil {
+		for id := range e.rules {
+			e.scheduler.Unschedule(id)
+		}
+		for _, r := range e.rules {
+			if r.Enabled && r.TriggerType == TriggerTypeSchedule {
+				_ = e.scheduler.Schedule(r)
+			}
+		}
+	}
+	return nil
+}
+
+// ExecuteRuleByName runs a rule synchronously (supporting caller context cancellation and MCP Task progress).
+func (e *Engine) ExecuteRuleByName(ctx context.Context, name string, progress ProgressFunc) (*ExecutionResult, error) {
+	rule, err := e.db.GetAutomationRuleByName(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	return e.runRule(ctx, rule, TriggerTypeManual, nil, progress), nil
+}
+
+// RunRetentionSweep immediately purges execution rows older than the configured retention period.
+func (e *Engine) RunRetentionSweep(ctx context.Context) (int64, error) {
+	e.mu.RLock()
+	ret := e.executionRetention
+	e.mu.RUnlock()
+	if ret <= 0 {
+		return 0, nil
+	}
+	return e.db.ClearOldRuleExecutions(ctx, ret)
+}
+
+func (e *Engine) loadRulesLocked(ctx context.Context) error {
+	rules, err := e.db.ListAutomationRules(ctx, true)
+	if err != nil {
+		return fmt.Errorf("load automation rules: %w", err)
+	}
+	next := make(map[int64]*Rule, len(rules))
+	for _, r := range rules {
+		next[r.ID] = r
+	}
+	e.rules = next
+	return nil
+}
+
+func (e *Engine) bridgeBus(busCh <-chan obs.Event) {
+	defer e.wg.Done()
+	for {
+		select {
+		case <-e.ctx.Done():
+			return
+		case ev, ok := <-busCh:
+			if !ok {
+				return
+			}
+			e.HandleEvent(ev)
+		}
+	}
+}
+
+func (e *Engine) processEvents() {
+	defer e.wg.Done()
+	for {
+		select {
+		case <-e.ctx.Done():
+			return
+		case ev := <-e.eventChan:
+			e.dispatchEvent(ev)
+		}
+	}
+}
+
+func (e *Engine) dispatchEvent(ev obs.Event) {
+	e.mu.Lock()
+	var matched []*Rule
+	for _, r := range e.rules {
+		if !r.Enabled || r.TriggerType != TriggerTypeEvent {
+			continue
+		}
+		if r.Instance != "" && r.Instance != "*" && ev.Instance != "" && r.Instance != ev.Instance {
+			continue
+		}
+		if ruleEventType(r) != string(ev.Type) {
+			continue
+		}
+		if !matchesFilter(ruleEventFilter(r), ev.Data) {
+			continue
+		}
+		// Dispatch-time cooldown reservation (prevents concurrent double-fire races).
+		if r.CooldownMs > 0 {
+			if last, ok := e.cooldowns[r.ID]; ok && time.Since(last) < time.Duration(r.CooldownMs)*time.Millisecond {
+				continue
+			}
+			e.cooldowns[r.ID] = time.Now()
+		}
+		cp := *r
+		matched = append(matched, &cp)
+	}
+	e.mu.Unlock()
+
+	sort.Slice(matched, func(i, j int) bool {
+		return matched[i].Priority > matched[j].Priority
+	})
+
+	for _, rule := range matched {
+		e.wg.Add(1)
+		go func(r *Rule) {
+			defer e.wg.Done()
+			e.runRule(e.ctx, r, TriggerTypeEvent, ev.Data, nil)
+		}(rule)
+	}
+}
+
+func (e *Engine) executeScheduledRule(rule *Rule) {
+	e.mu.RLock()
+	running := e.running
+	ctx := e.ctx
+	e.mu.RUnlock()
+	if !running || ctx == nil {
+		return
+	}
+	e.wg.Add(1)
+	go func() {
+		defer e.wg.Done()
+		e.runRule(ctx, rule, TriggerTypeSchedule, nil, nil)
+	}()
+}
+
+func (e *Engine) runRule(ctx context.Context, rule *Rule, triggerType string, triggerData map[string]any, progress ProgressFunc) *ExecutionResult {
+	start := time.Now()
+	execID, _ := e.db.RecordRuleExecution(context.Background(), storage.RuleExecution{
+		RuleID:      rule.ID,
+		RuleName:    rule.Name,
+		Instance:    rule.Instance,
+		TriggerType: triggerType,
+		TriggerData: triggerData,
+		Status:      storage.ExecutionStatusRunning,
+	})
+
+	results := make([]ActionResult, 0, len(rule.Actions))
+	status := storage.ExecutionStatusCompleted
+	errMsg := ""
+
+	for i, action := range rule.Actions {
+		if ctx.Err() != nil {
+			status = storage.ExecutionStatusCancelled
+			errMsg = ctx.Err().Error()
+			break
+		}
+		if progress != nil {
+			progress(i, len(rule.Actions), action.Type)
+		}
+
+		ar := e.executor.ExecuteAction(ctx, rule.Instance, action, i)
+		results = append(results, ar)
+		if !ar.Success {
+			if ctx.Err() != nil {
+				status = storage.ExecutionStatusCancelled
+				errMsg = ctx.Err().Error()
+				break
+			}
+			if actionOnError(action) == ActionErrorStop {
+				status = storage.ExecutionStatusFailed
+				errMsg = ar.Error
+				break
+			}
+			if errMsg == "" {
+				errMsg = ar.Error
+			}
+		}
+	}
+
+	if progress != nil && status == storage.ExecutionStatusCompleted {
+		progress(len(rule.Actions), len(rule.Actions), "done")
+	}
+
+	durationMs := time.Since(start).Milliseconds()
+	_ = e.db.CompleteRuleExecution(context.Background(), execID, status, results, errMsg, durationMs)
+
+	return &ExecutionResult{
+		ExecutionID:   execID,
+		RuleID:        rule.ID,
+		RuleName:      rule.Name,
+		Instance:      rule.Instance,
+		TriggerType:   triggerType,
+		TriggerData:   triggerData,
+		StartedAt:     start,
+		CompletedAt:   time.Now(),
+		Status:        status,
+		ActionResults: results,
+		Error:         errMsg,
+		DurationMs:    durationMs,
+	}
+}
+
+func (e *Engine) retentionSweeper() {
+	defer e.wg.Done()
+	ticker := time.NewTicker(e.retentionSweepInterval)
 	defer ticker.Stop()
 
 	for {
@@ -139,427 +381,24 @@ func (e *AutomationEngine) retentionSweeper() {
 		case <-e.ctx.Done():
 			return
 		case <-ticker.C:
-			if _, err := e.RunRetentionSweep(); err != nil && e.ctx.Err() == nil {
-				log.Printf("[Automation] Retention sweep failed: %v", err)
+			if deleted, err := e.RunRetentionSweep(e.ctx); err != nil && e.ctx.Err() == nil {
+				e.logger.Warn("automation retention sweep failed", "error", err)
+			} else if deleted > 0 {
+				e.logger.Info("automation retention sweep completed", "deleted", deleted)
 			}
 		}
 	}
 }
 
-// RunRetentionSweep executes a single retention pass immediately and
-// returns the number of rows removed. Exposed for tests and for
-// operators who want to purge on demand.
-func (e *AutomationEngine) RunRetentionSweep() (int64, error) {
-	e.mu.RLock()
-	retention := e.executionRetention
-	e.mu.RUnlock()
-	if retention <= 0 {
-		return 0, nil
-	}
-
-	deleted, err := e.storage.ClearOldRuleExecutions(e.ctx, retention)
-	if err != nil {
-		return 0, err
-	}
-	if deleted > 0 {
-		log.Printf("[Automation] Retention sweep: removed %d executions older than %s", deleted, retention)
-	}
-	return deleted, nil
-}
-
-// Stop gracefully shuts down the engine. Waits for all in-flight
-// event dispatch and rule execution goroutines before returning so
-// execution records never get stranded in the "running" state.
-func (e *AutomationEngine) Stop() {
-	e.mu.Lock()
-	if !e.running {
-		e.mu.Unlock()
-		return
-	}
-	e.running = false
-	e.mu.Unlock()
-
-	e.cancel()
-
-	if e.scheduler != nil {
-		e.scheduler.Stop()
-	}
-
-	close(e.eventChan)
-	e.wg.Wait()
-	log.Println("[Automation] Engine stopped")
-}
-
-// IsRunning returns whether the engine is running.
-func (e *AutomationEngine) IsRunning() bool {
-	e.mu.RLock()
-	defer e.mu.RUnlock()
-	return e.running
-}
-
-// HandleEvent dispatches an OBS event to matching rules.
-func (e *AutomationEngine) HandleEvent(payload EventPayload) {
-	if payload.Timestamp.IsZero() {
-		payload.Timestamp = time.Now()
-	}
-
-	select {
-	case e.eventChan <- payload:
-	default:
-		dropped := e.droppedEvents.Add(1)
-		log.Printf("[Automation] Event buffer full, dropping event: %s (total dropped: %d)", payload.EventType, dropped)
-	}
-}
-
-// DroppedEventsTotal returns the cumulative number of events discarded due
-// to a full event buffer. Exposed for observability and tests.
-func (e *AutomationEngine) DroppedEventsTotal() uint64 {
-	return e.droppedEvents.Load()
-}
-
-// TriggerRule manually triggers a rule by ID.
-func (e *AutomationEngine) TriggerRule(ruleID int64) error {
-	e.mu.RLock()
-	rule, exists := e.rules[ruleID]
-	e.mu.RUnlock()
-
-	if !exists {
-		return &RuleNotFoundError{ID: ruleID}
-	}
-
-	e.wg.Add(1)
-	go e.executeRule(rule, nil)
-	return nil
-}
-
-// TriggerRuleByName manually triggers a rule by name.
-func (e *AutomationEngine) TriggerRuleByName(name string) error {
-	e.mu.RLock()
-	var rule *Rule
-	for _, r := range e.rules {
-		if r.Name == name {
-			rule = r
-			break
-		}
-	}
-	e.mu.RUnlock()
-
-	if rule == nil {
-		return &RuleNotFoundError{Name: name}
-	}
-
-	e.wg.Add(1)
-	go e.executeRule(rule, nil)
-	return nil
-}
-
-// ReloadRules reloads rules from storage.
-func (e *AutomationEngine) ReloadRules() error {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-
-	return e.loadRulesLocked()
-}
-
-// GetRuleCount returns the number of loaded rules.
-func (e *AutomationEngine) GetRuleCount() int {
-	e.mu.RLock()
-	defer e.mu.RUnlock()
-	return len(e.rules)
-}
-
-// loadRulesLocked loads enabled rules from storage (must hold lock).
-func (e *AutomationEngine) loadRulesLocked() error {
-	dbRules, err := e.storage.ListAutomationRules(e.ctx, true)
-	if err != nil {
-		return err
-	}
-
-	// Clear and rebuild
-	e.rules = make(map[int64]*Rule)
-
-	for _, dbRule := range dbRules {
-		rule := convertStorageRule(dbRule)
-		e.rules[rule.ID] = rule
-	}
-
-	log.Printf("[Automation] Loaded %d enabled rules", len(e.rules))
-	return nil
-}
-
-// processEvents is the main event processing loop.
-func (e *AutomationEngine) processEvents() {
-	defer e.wg.Done()
-	for payload := range e.eventChan {
-		e.dispatchEvent(payload)
-	}
-}
-
-// dispatchEvent finds and executes matching rules for an event.
-//
-// Cooldown is recorded at dispatch time (not at execute-end) so that a burst
-// of events arriving faster than executeRule can complete cannot re-trigger
-// the same rule. Because cooldown check + record must be atomic, the match
-// loop runs under a write lock.
-func (e *AutomationEngine) dispatchEvent(payload EventPayload) {
-	e.mu.Lock()
-
-	// Find matching rules, recording cooldown atomically for each match.
-	var matching []*Rule
-	now := time.Now()
-	for _, rule := range e.rules {
-		if !rule.Enabled {
-			continue
-		}
-		if rule.TriggerType != TriggerTypeEvent {
-			continue
-		}
-		if rule.GetEventType() != payload.EventType {
-			continue
-		}
-		if !e.matchesFilter(rule.GetEventFilter(), payload.Data) {
-			continue
-		}
-		if !e.checkCooldownLocked(rule) {
-			log.Printf("[Automation] Rule '%s' skipped (cooldown)", rule.Name)
-			continue
-		}
-		if rule.CooldownMs > 0 {
-			e.cooldowns[rule.ID] = now
-		}
-		matching = append(matching, rule)
-	}
-
-	e.mu.Unlock()
-
-	// Sort by priority (higher first)
-	sort.Slice(matching, func(i, j int) bool {
-		return matching[i].Priority > matching[j].Priority
-	})
-
-	// Execute matching rules
-	for _, rule := range matching {
-		e.wg.Add(1)
-		go e.executeRule(rule, &payload)
-	}
-}
-
-// matchesFilter checks if event data matches the rule's event filter.
-func (e *AutomationEngine) matchesFilter(filter map[string]interface{}, data map[string]interface{}) bool {
-	if filter == nil || len(filter) == 0 {
+func matchesFilter(filter, data map[string]any) bool {
+	if len(filter) == 0 {
 		return true
 	}
-
-	for key, expected := range filter {
-		actual, exists := data[key]
-		if !exists {
-			return false
-		}
-		// Simple equality check
-		if actual != expected {
+	for k, expected := range filter {
+		actual, ok := data[k]
+		if !ok || fmt.Sprint(actual) != fmt.Sprint(expected) {
 			return false
 		}
 	}
-
 	return true
-}
-
-// checkCooldownLocked returns true if the rule can be executed (not in cooldown).
-// Caller must hold e.mu (read or write).
-func (e *AutomationEngine) checkCooldownLocked(rule *Rule) bool {
-	if rule.CooldownMs <= 0 {
-		return true
-	}
-
-	lastRun, exists := e.cooldowns[rule.ID]
-	if !exists {
-		return true
-	}
-
-	cooldown := time.Duration(rule.CooldownMs) * time.Millisecond
-	return time.Since(lastRun) >= cooldown
-}
-
-// executeScheduledRule is called by the scheduler.
-func (e *AutomationEngine) executeScheduledRule(rule *Rule) {
-	log.Printf("[Automation] Scheduled trigger for rule '%s'", rule.Name)
-	e.wg.Add(1)
-	e.executeRule(rule, nil)
-}
-
-// executeRule runs a single automation rule. Every call path into this
-// method must precede it with e.wg.Add(1); executeRule matches with Done.
-func (e *AutomationEngine) executeRule(rule *Rule, payload *EventPayload) {
-	defer e.wg.Done()
-	startTime := time.Now()
-	log.Printf("[Automation] Executing rule '%s' (ID: %d)", rule.Name, rule.ID)
-
-	// Create execution record
-	exec := storage.RuleExecution{
-		RuleID:      rule.ID,
-		RuleName:    rule.Name,
-		TriggerType: rule.TriggerType,
-		StartedAt:   startTime,
-		Status:      storage.ExecutionStatusRunning,
-	}
-	if payload != nil {
-		exec.TriggerData = payload.Data
-	}
-
-	execID, err := e.storage.CreateRuleExecution(e.ctx, exec)
-	if err != nil {
-		log.Printf("[Automation] Warning: failed to create execution record: %v", err)
-	}
-	exec.ID = execID
-
-	// Execute actions sequentially
-	var actionResults []storage.ActionResult
-	var execError error
-
-	for i, action := range rule.Actions {
-		result := e.executor.ExecuteAction(action, i)
-		actionResults = append(actionResults, storage.ActionResult{
-			ActionType: result.ActionType,
-			Index:      result.Index,
-			Success:    result.Success,
-			Error:      result.Error,
-			DurationMs: result.DurationMs,
-		})
-
-		if !result.Success && action.GetOnError() == ActionErrorStop {
-			execError = &ActionError{
-				ActionType: action.Type,
-				Index:      i,
-				Message:    result.Error,
-			}
-			break
-		}
-	}
-
-	// Update execution record
-	completedAt := time.Now()
-	exec.CompletedAt = &completedAt
-	exec.DurationMs = time.Since(startTime).Milliseconds()
-	exec.ActionResults = actionResults
-
-	if execError != nil {
-		exec.Status = storage.ExecutionStatusFailed
-		exec.Error = execError.Error()
-		log.Printf("[Automation] Rule '%s' failed: %v", rule.Name, execError)
-	} else {
-		exec.Status = storage.ExecutionStatusCompleted
-		log.Printf("[Automation] Rule '%s' completed in %dms", rule.Name, exec.DurationMs)
-	}
-
-	if execID > 0 {
-		if err := e.storage.UpdateRuleExecution(e.ctx, exec); err != nil {
-			log.Printf("[Automation] Warning: failed to update execution record: %v", err)
-		}
-	}
-
-	// Update rule run stats
-	if err := e.storage.UpdateRuleRunStats(e.ctx, rule.ID, startTime); err != nil {
-		log.Printf("[Automation] Warning: failed to update rule stats: %v", err)
-	}
-}
-
-// NotifyRuleChange should be called when rules are modified via MCP.
-func (e *AutomationEngine) NotifyRuleChange(ruleID int64, deleted bool) {
-	if deleted {
-		e.mu.Lock()
-		if rule, exists := e.rules[ruleID]; exists {
-			if rule.TriggerType == TriggerTypeSchedule && e.scheduler != nil {
-				e.scheduler.Unschedule(ruleID)
-			}
-			delete(e.rules, ruleID)
-		}
-		delete(e.cooldowns, ruleID)
-		e.mu.Unlock()
-		return
-	}
-
-	// Reload the specific rule
-	dbRule, err := e.storage.GetAutomationRule(e.ctx, ruleID)
-	if err != nil {
-		log.Printf("[Automation] Warning: failed to reload rule %d: %v", ruleID, err)
-		return
-	}
-
-	rule := convertStorageRule(dbRule)
-
-	e.mu.Lock()
-	defer e.mu.Unlock()
-
-	// Update scheduler if needed
-	if e.scheduler != nil {
-		// Remove old schedule
-		e.scheduler.Unschedule(ruleID)
-
-		// Add new schedule if applicable
-		if rule.Enabled && rule.TriggerType == TriggerTypeSchedule {
-			if err := e.scheduler.Schedule(rule); err != nil {
-				log.Printf("[Automation] Warning: failed to schedule rule '%s': %v", rule.Name, err)
-			}
-		}
-	}
-
-	if rule.Enabled {
-		e.rules[ruleID] = rule
-	} else {
-		delete(e.rules, ruleID)
-	}
-}
-
-// convertStorageRule converts a storage rule to an automation rule.
-func convertStorageRule(dbRule *storage.AutomationRule) *Rule {
-	actions := make([]Action, len(dbRule.Actions))
-	for i, a := range dbRule.Actions {
-		actions[i] = Action{
-			Type:       a.Type,
-			Parameters: a.Parameters,
-			OnError:    a.OnError,
-		}
-	}
-
-	return &Rule{
-		ID:            dbRule.ID,
-		Name:          dbRule.Name,
-		Description:   dbRule.Description,
-		Enabled:       dbRule.Enabled,
-		TriggerType:   dbRule.TriggerType,
-		TriggerConfig: dbRule.TriggerConfig,
-		Actions:       actions,
-		CooldownMs:    dbRule.CooldownMs,
-		Priority:      dbRule.Priority,
-		CreatedAt:     dbRule.CreatedAt,
-		UpdatedAt:     dbRule.UpdatedAt,
-		LastRun:       dbRule.LastRun,
-		RunCount:      dbRule.RunCount,
-	}
-}
-
-// Error types
-
-// RuleNotFoundError is returned when a rule is not found.
-type RuleNotFoundError struct {
-	ID   int64
-	Name string
-}
-
-func (e *RuleNotFoundError) Error() string {
-	if e.Name != "" {
-		return "automation rule '" + e.Name + "' not found"
-	}
-	return "automation rule not found"
-}
-
-// ActionError is returned when an action fails and stops execution.
-type ActionError struct {
-	ActionType string
-	Index      int
-	Message    string
-}
-
-func (e *ActionError) Error() string {
-	return e.Message
 }

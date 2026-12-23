@@ -1,0 +1,66 @@
+# Example multi-instance agentic-obs v2 configuration
+# Copy to the path printed by `agentic-obs config path` (chmod 0600).
+# OBS WebSocket passwords are stored in your OS Keyring via `agentic-obs setup`
+# or supplied via AGENTIC_OBS_PASSWORD / AGENTIC_OBS_INSTANCE_<NAME>_PASSWORD.
+
+[obs]
+default_instance = "gaming-pc"
+response_timeout = "10s"
+write_timeout = "10s"
+
+[obs.instances.gaming-pc]
+host = "127.0.0.1"
+port = 4455
+scheme = "ws"
+use_keyring = true
+
+[obs.instances.stream-pc]
+host = "192.168.1.50"
+port = 4455
+scheme = "ws"
+use_keyring = true
+
+[mcp]
+# "stdio" (local desktop clients), "http" (Streamable HTTP /mcp), or "both"
+transport = "both"
+stateless = false
+# "hybrid" (14 tools, recommended), "code" (8 tools, minimal context), or "direct" (12 tools, no JS sandbox)
+tool_profile = "hybrid"
+
+[mcp.tool_groups]
+core = true
+scenes = true
+audio = true
+visual = true
+presets = true
+automation = true
+canvases = true
+code_mode = true
+
+[mcp.code_mode]
+timeout_ms = 5000
+max_calls = 64
+
+[web]
+enabled = true
+host = "127.0.0.1"
+port = 8765
+# Optional: set AGENTIC_OBS_AUTH_TOKEN in env instead of plaintext here
+# auth_token = ""
+# allowed_origins = ["http://127.0.0.1:8765"]
+thumbnail_cache_sec = 5
+
+[storage]
+max_screenshots_per_source = 10
+action_retention_days = 30
+
+[automation]
+execution_retention_days = 30
+retention_sweep_minutes = 60
+event_buffer_size = 256
+
+[log]
+level = "info"
+format = "text"
+# Optional file sink (logs never write to stdout):
+# file = "/var/log/agentic-obs.log"

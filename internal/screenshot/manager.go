@@ -1,51 +1,31 @@
+// Package screenshot coordinates periodic binary-BLOB screenshot capture workers
+// across one or more OBS Studio instances with backoff and automatic pruning.
 package screenshot
 
 import (
 	"context"
 	"fmt"
-	"log"
+	"log/slog"
 	"sync"
 	"time"
 
-	"github.com/ironystock/agentic-obs/internal/obs"
-	"github.com/ironystock/agentic-obs/internal/storage"
+	"github.com/ironystock/agentic-obs/v2/internal/obs"
+	"github.com/ironystock/agentic-obs/v2/internal/storage"
 )
 
-// OBSScreenshotter defines the interface for taking screenshots.
-// This allows the manager to work with both real and mock OBS clients.
-type OBSScreenshotter interface {
-	TakeSourceScreenshot(opts obs.ScreenshotOptions) (string, error)
-	IsConnected() bool
-}
-
-// Config holds screenshot manager configuration options.
-//
-// Storage Considerations: Each screenshot is stored as base64-encoded image data in SQLite.
-// A typical 1080p PNG screenshot is ~1-2MB, resulting in ~1.3-2.6MB of base64 data per image.
-// With the default of 10 screenshots per source, expect ~13-26MB of storage per source.
-// Adjust MaxScreenshotsPerSource based on available disk space and number of sources.
-type Config struct {
-	// MaxScreenshotsPerSource is the maximum number of screenshots to keep per source.
-	// Older screenshots are automatically cleaned up. Default: 10
+// Options configures the Screenshot Manager.
+type Options struct {
 	MaxScreenshotsPerSource int
-
-	// CleanupInterval is how often to run the cleanup routine. Default: 1 minute
-	CleanupInterval time.Duration
+	CleanupInterval         time.Duration
+	Logger                  *slog.Logger
 }
 
-// DefaultConfig returns the default manager configuration.
-func DefaultConfig() Config {
-	return Config{
-		MaxScreenshotsPerSource: 10,
-		CleanupInterval:         time.Minute,
-	}
-}
-
-// Manager coordinates periodic screenshot capture from OBS sources.
+// Manager supervises per-source capture workers and retention pruning.
 type Manager struct {
-	obsClient OBSScreenshotter
-	storage   *storage.DB
-	cfg       Config
+	obsMgr *obs.Manager
+	db     *storage.DB
+	opts   Options
+	logger *slog.Logger
 
 	mu      sync.RWMutex
 	workers map[int64]*worker
@@ -55,60 +35,55 @@ type Manager struct {
 	running bool
 }
 
-// NewManager creates a new screenshot manager.
-func NewManager(obsClient OBSScreenshotter, db *storage.DB, cfg Config) *Manager {
-	if cfg.MaxScreenshotsPerSource <= 0 {
-		cfg.MaxScreenshotsPerSource = 10
+// NewManager creates a new Screenshot Manager.
+func NewManager(obsMgr *obs.Manager, db *storage.DB, opts Options) *Manager {
+	if opts.MaxScreenshotsPerSource <= 0 {
+		opts.MaxScreenshotsPerSource = 10
 	}
-	if cfg.CleanupInterval <= 0 {
-		cfg.CleanupInterval = time.Minute
+	if opts.CleanupInterval <= 0 {
+		opts.CleanupInterval = time.Minute
 	}
-
+	if opts.Logger == nil {
+		opts.Logger = slog.Default()
+	}
 	return &Manager{
-		obsClient: obsClient,
-		storage:   db,
-		cfg:       cfg,
-		workers:   make(map[int64]*worker),
+		obsMgr:  obsMgr,
+		db:      db,
+		opts:    opts,
+		logger:  opts.Logger.With("component", "screenshot.manager"),
+		workers: make(map[int64]*worker),
 	}
 }
 
-// Start initializes the manager, loads existing sources, and starts capture workers.
-func (m *Manager) Start(ctx context.Context) error {
+// Start loads enabled screenshot sources from SQLite and starts capture workers + retention cleanup.
+func (m *Manager) Start(parentCtx context.Context) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-
 	if m.running {
-		return fmt.Errorf("screenshot manager already running")
+		return nil
 	}
 
-	m.ctx, m.cancel = context.WithCancel(ctx)
+	m.ctx, m.cancel = context.WithCancel(parentCtx)
 	m.running = true
 
-	// Load all enabled screenshot sources and start workers
-	sources, err := m.storage.ListScreenshotSources(m.ctx)
+	sources, err := m.db.ListScreenshotSources(m.ctx, "")
 	if err != nil {
 		m.running = false
 		m.cancel()
-		return fmt.Errorf("failed to load screenshot sources: %w", err)
+		return fmt.Errorf("load screenshot sources: %w", err)
 	}
-
-	for _, source := range sources {
-		if source.Enabled {
-			if err := m.startWorkerLocked(source); err != nil {
-				// Log but continue - don't fail entirely for one bad source
-				continue
-			}
+	for _, s := range sources {
+		if s.Enabled {
+			m.startWorkerLocked(s)
 		}
 	}
 
-	// Start cleanup goroutine
 	m.wg.Add(1)
 	go m.cleanupLoop()
-
 	return nil
 }
 
-// Stop gracefully shuts down all capture workers.
+// Stop terminates all capture workers and waits cleanly for exit.
 func (m *Manager) Stop() {
 	m.mu.Lock()
 	if !m.running {
@@ -119,121 +94,75 @@ func (m *Manager) Stop() {
 	m.cancel()
 	m.mu.Unlock()
 
-	// Wait for all workers and cleanup goroutine to finish
 	m.wg.Wait()
 
-	// Clear workers map
 	m.mu.Lock()
 	m.workers = make(map[int64]*worker)
 	m.mu.Unlock()
 }
 
-// AddSource adds a new screenshot source and starts capturing if enabled.
-func (m *Manager) AddSource(source *storage.ScreenshotSource) error {
+// AddSource starts capturing for a newly created screenshot source.
+func (m *Manager) AddSource(src *storage.ScreenshotSource) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-
 	if !m.running {
-		return fmt.Errorf("screenshot manager not running")
+		return nil
 	}
-
-	if _, exists := m.workers[source.ID]; exists {
-		return fmt.Errorf("source %d already has a running worker", source.ID)
+	if prev, ok := m.workers[src.ID]; ok {
+		prev.stop()
+		delete(m.workers, src.ID)
 	}
-
-	if source.Enabled {
-		return m.startWorkerLocked(source)
+	if src.Enabled {
+		m.startWorkerLocked(src)
 	}
-
 	return nil
 }
 
-// RemoveSource stops and removes a screenshot source.
-func (m *Manager) RemoveSource(id int64) error {
+// RemoveSource stops the worker for source ID.
+func (m *Manager) RemoveSource(id int64) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-
-	if w, exists := m.workers[id]; exists {
+	if w, ok := m.workers[id]; ok {
 		w.stop()
 		delete(m.workers, id)
 	}
-
-	return nil
 }
 
-// UpdateSource updates a source's configuration and restarts its worker if needed.
-func (m *Manager) UpdateSource(source *storage.ScreenshotSource) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	if !m.running {
-		return fmt.Errorf("screenshot manager not running")
-	}
-
-	// Stop existing worker if any
-	if w, exists := m.workers[source.ID]; exists {
-		w.stop()
-		delete(m.workers, source.ID)
-	}
-
-	// Start new worker if source is enabled
-	if source.Enabled {
-		return m.startWorkerLocked(source)
-	}
-
-	return nil
-}
-
-// UpdateCadence updates the capture interval for a source.
+// UpdateCadence dynamically adjusts the capture cadence of a running worker.
 func (m *Manager) UpdateCadence(id int64, cadenceMs int) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	if !m.running {
-		return fmt.Errorf("screenshot manager not running")
+	m.mu.RLock()
+	w, ok := m.workers[id]
+	m.mu.RUnlock()
+	if !ok {
+		return fmt.Errorf("no worker running for screenshot source %d", id)
 	}
-
-	w, exists := m.workers[id]
-	if !exists {
-		return fmt.Errorf("no worker found for source %d", id)
+	if cadenceMs < 250 {
+		cadenceMs = 250
 	}
-
-	w.updateCadence(time.Duration(cadenceMs) * time.Millisecond)
+	w.setCadence(time.Duration(cadenceMs) * time.Millisecond)
 	return nil
 }
 
-// GetWorkerCount returns the number of active workers.
-func (m *Manager) GetWorkerCount() int {
+// WorkerCount returns the number of active capture workers.
+func (m *Manager) WorkerCount() int {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	return len(m.workers)
 }
 
-// IsRunning returns whether the manager is currently running.
-func (m *Manager) IsRunning() bool {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	return m.running
-}
-
-// startWorkerLocked starts a worker for the given source.
-// Must be called with m.mu held.
-func (m *Manager) startWorkerLocked(source *storage.ScreenshotSource) error {
-	w := newWorker(m.ctx, m.obsClient, m.storage, source)
-	m.workers[source.ID] = w
+func (m *Manager) startWorkerLocked(src *storage.ScreenshotSource) {
+	w := newWorker(m.ctx, m.obsMgr, m.db, src, m.logger)
+	m.workers[src.ID] = w
 	m.wg.Add(1)
 	go func() {
 		defer m.wg.Done()
 		w.run()
 	}()
-	return nil
 }
 
-// cleanupLoop periodically removes old screenshots to keep storage bounded.
 func (m *Manager) cleanupLoop() {
 	defer m.wg.Done()
-
-	ticker := time.NewTicker(m.cfg.CleanupInterval)
+	ticker := time.NewTicker(m.opts.CleanupInterval)
 	defer ticker.Stop()
 
 	for {
@@ -241,130 +170,110 @@ func (m *Manager) cleanupLoop() {
 		case <-m.ctx.Done():
 			return
 		case <-ticker.C:
-			m.runCleanup()
-		}
-	}
-}
-
-// runCleanup removes old screenshots for all sources.
-func (m *Manager) runCleanup() {
-	sources, err := m.storage.ListScreenshotSources(m.ctx)
-	if err != nil {
-		return
-	}
-
-	for _, source := range sources {
-		m.storage.DeleteOldScreenshots(m.ctx, source.ID, m.cfg.MaxScreenshotsPerSource)
-	}
-}
-
-// worker handles periodic capture for a single screenshot source.
-type worker struct {
-	ctx       context.Context
-	cancel    context.CancelFunc
-	obsClient OBSScreenshotter
-	storage   *storage.DB
-	source    *storage.ScreenshotSource
-
-	mu      sync.RWMutex
-	cadence time.Duration
-}
-
-// newWorker creates a new capture worker for a source.
-func newWorker(parentCtx context.Context, obs OBSScreenshotter, db *storage.DB, source *storage.ScreenshotSource) *worker {
-	ctx, cancel := context.WithCancel(parentCtx)
-	return &worker{
-		ctx:       ctx,
-		cancel:    cancel,
-		obsClient: obs,
-		storage:   db,
-		source:    source,
-		cadence:   time.Duration(source.CadenceMs) * time.Millisecond,
-	}
-}
-
-// run starts the capture loop.
-func (w *worker) run() {
-	// Capture immediately on start
-	w.capture()
-
-	ticker := time.NewTicker(w.getCadence())
-	defer ticker.Stop()
-
-	lastCadence := w.getCadence()
-
-	for {
-		select {
-		case <-w.ctx.Done():
-			return
-		case <-ticker.C:
-			w.capture()
-			// Check if cadence changed and reset ticker if needed
-			currentCadence := w.getCadence()
-			if currentCadence != lastCadence {
-				ticker.Reset(currentCadence)
-				lastCadence = currentCadence
+			sources, err := m.db.ListScreenshotSources(m.ctx, "")
+			if err != nil {
+				continue
+			}
+			for _, src := range sources {
+				_, _ = m.db.DeleteOldScreenshots(m.ctx, src.ID, m.opts.MaxScreenshotsPerSource)
 			}
 		}
 	}
 }
 
-// stop cancels the worker's context.
-func (w *worker) stop() {
-	w.cancel()
+type worker struct {
+	ctx    context.Context
+	cancel context.CancelFunc
+	obsMgr *obs.Manager
+	db     *storage.DB
+	src    *storage.ScreenshotSource
+	logger *slog.Logger
+
+	mu       sync.RWMutex
+	cadence  time.Duration
+	failures int
 }
 
-// updateCadence changes the capture interval.
-func (w *worker) updateCadence(cadence time.Duration) {
+func newWorker(parent context.Context, obsMgr *obs.Manager, db *storage.DB, src *storage.ScreenshotSource, logger *slog.Logger) *worker {
+	ctx, cancel := context.WithCancel(parent)
+	cadence := time.Duration(src.CadenceMs) * time.Millisecond
+	if cadence < 250*time.Millisecond {
+		cadence = 250 * time.Millisecond
+	}
+	return &worker{
+		ctx:     ctx,
+		cancel:  cancel,
+		obsMgr:  obsMgr,
+		db:      db,
+		src:     src,
+		logger:  logger.With("source", src.Name, "instance", src.Instance),
+		cadence: cadence,
+	}
+}
+
+func (w *worker) stop() { w.cancel() }
+
+func (w *worker) setCadence(d time.Duration) {
 	w.mu.Lock()
-	defer w.mu.Unlock()
-	w.cadence = cadence
+	w.cadence = d
+	w.mu.Unlock()
 }
 
-// getCadence returns the current capture interval.
 func (w *worker) getCadence() time.Duration {
 	w.mu.RLock()
 	defer w.mu.RUnlock()
 	return w.cadence
 }
 
-// capture takes a screenshot and saves it to storage.
-func (w *worker) capture() {
-	if !w.obsClient.IsConnected() {
-		return
-	}
+func (w *worker) run() {
+	w.capture()
+	cur := w.getCadence()
+	timer := time.NewTimer(cur)
+	defer timer.Stop()
 
-	opts := obs.ScreenshotOptions{
-		SourceName: w.source.SourceName,
-		Format:     w.source.ImageFormat,
-		Width:      w.source.ImageWidth,
-		Height:     w.source.ImageHeight,
-		Quality:    w.source.Quality,
+	for {
+		select {
+		case <-w.ctx.Done():
+			return
+		case <-timer.C:
+			ok := w.capture()
+			next := w.getCadence()
+			if !ok {
+				w.failures = min(w.failures+1, 5)
+				next = min(next*(1<<w.failures), time.Minute)
+			} else {
+				w.failures = 0
+			}
+			timer.Reset(next)
+		}
 	}
+}
 
-	imageData, err := w.obsClient.TakeSourceScreenshot(opts)
+func (w *worker) capture() bool {
+	ctrl, _, err := w.obsMgr.Get(w.src.Instance)
+	if err != nil || !ctrl.IsConnected() {
+		return false
+	}
+	data, mime, err := ctrl.TakeScreenshot(w.ctx, obs.ScreenshotOptions{
+		SourceName: w.src.SourceName,
+		Format:     w.src.ImageFormat,
+		Width:      w.src.ImageWidth,
+		Height:     w.src.ImageHeight,
+		Quality:    w.src.Quality,
+	})
 	if err != nil {
-		log.Printf("Screenshot capture failed for source %q: %v", w.source.Name, err)
-		return
+		w.logger.Debug("screenshot capture failed", "error", err)
+		return false
 	}
-
-	// Determine MIME type
-	mimeType := "image/png"
-	if w.source.ImageFormat == "jpg" || w.source.ImageFormat == "jpeg" {
-		mimeType = "image/jpeg"
+	_, err = w.db.SaveScreenshot(w.ctx, storage.Screenshot{
+		SourceID:  w.src.ID,
+		ImageData: data,
+		MimeType:  mime,
+		SizeBytes: len(data),
+	})
+	if err != nil {
+		w.logger.Warn("save screenshot failed", "error", err)
+		return false
 	}
-
-	// Calculate approximate size (base64 is ~4/3 of original)
-	sizeBytes := len(imageData) * 3 / 4
-
-	screenshot := storage.Screenshot{
-		SourceID:  w.source.ID,
-		ImageData: imageData,
-		MimeType:  mimeType,
-		SizeBytes: sizeBytes,
-	}
-
-	if _, err := w.storage.SaveScreenshot(w.ctx, screenshot); err != nil {
-		log.Printf("Failed to save screenshot for source %q: %v", w.source.Name, err)
-	}
+	return true
 }
