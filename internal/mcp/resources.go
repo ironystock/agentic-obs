@@ -2,487 +2,264 @@ package mcp
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"log"
-	"time"
+	"net/url"
+	"strings"
 
-	"github.com/ironystock/agentic-obs/internal/obs"
+	"github.com/ironystock/agentic-obs/v2/internal/mcpapps"
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-// Resource URI prefixes for MCP resource identification
-const (
-	SceneURIPrefix         = "obs://scene/"
-	ScreenshotURIPrefix    = "obs://screenshot/"
-	ScreenshotURLURIPrefix = "obs://screenshot-url/"
-	PresetURIPrefix        = "obs://preset/"
-)
-
-// SceneDetails contains detailed information about a scene
-type SceneDetails struct {
-	Name        string                   `json:"name"`
-	IsActive    bool                     `json:"isActive"`
-	SceneIndex  int                      `json:"sceneIndex,omitempty"`
-	Sources     []map[string]interface{} `json:"sources,omitempty"`
-	Description string                   `json:"description,omitempty"`
+// URI builders for multi-instance v2 OBS resources.
+func SceneURI(instance, name string) string {
+	return fmt.Sprintf("obs://%s/scene/%s", instance, url.PathEscape(name))
 }
 
-// registerResourceHandlers registers all resource handlers with the MCP server
-func (s *Server) registerResourceHandlers() {
-	resourceCount := 0
+func PresetURI(instance, name string) string {
+	return fmt.Sprintf("obs://%s/preset/%s", instance, url.PathEscape(name))
+}
 
-	// Register scenes as resources with a URI template
-	// This allows accessing scenes at obs://scene/{sceneName}
-	s.mcpServer.AddResourceTemplate(
-		&mcpsdk.ResourceTemplate{
-			URITemplate: "obs://scene/{sceneName}",
-			Name:        "OBS Scene",
-			Description: "Access OBS scene configuration and source details",
-			MIMEType:    "application/json",
-		},
-		s.handleResourceRead,
-	)
-	resourceCount++
+func ScreenshotURI(instance, name string) string {
+	return fmt.Sprintf("obs://%s/screenshot/%s", instance, url.PathEscape(name))
+}
 
-	// Register screenshot sources as resources with a URI template
-	// This allows accessing screenshots at obs://screenshot/{sourceName}
-	s.mcpServer.AddResourceTemplate(
-		&mcpsdk.ResourceTemplate{
-			URITemplate: "obs://screenshot/{sourceName}",
-			Name:        "Screenshot Source",
-			Description: "Latest screenshot from a configured screenshot source",
-			MIMEType:    "image/png",
-		},
-		s.handleScreenshotResourceRead,
-	)
-	resourceCount++
+func CanvasURI(instance, uuid string) string {
+	return fmt.Sprintf("obs://%s/canvas/%s", instance, url.PathEscape(uuid))
+}
 
-	// Register screenshot URL resource (only if HTTP server is enabled)
-	// This provides a lightweight JSON alternative to binary screenshots
-	if s.httpServer != nil {
-		s.mcpServer.AddResourceTemplate(
-			&mcpsdk.ResourceTemplate{
-				URITemplate: "obs://screenshot-url/{sourceName}",
-				Name:        "Screenshot URL",
-				Description: "Get HTTP URL for accessing screenshot (lightweight alternative to binary)",
+func (s *Server) registerResources() {
+	// Dynamic URI templates
+	s.mcpServer.AddResourceTemplate(&mcpsdk.ResourceTemplate{
+		URITemplate: "obs://{instance}/scene/{sceneName}",
+		Name:        "obs-scene",
+		Title:       "OBS Scene Configuration",
+		Description: "Live scene items, visibility, and transforms for an OBS scene.",
+		MIMEType:    "application/json",
+	}, s.handleReadSceneResource)
+
+	s.mcpServer.AddResourceTemplate(&mcpsdk.ResourceTemplate{
+		URITemplate: "obs://{instance}/preset/{presetName}",
+		Name:        "obs-preset",
+		Title:       "OBS Scene Preset",
+		Description: "Saved source visibility preset stored in SQLite.",
+		MIMEType:    "application/json",
+	}, s.handleReadPresetResource)
+
+	s.mcpServer.AddResourceTemplate(&mcpsdk.ResourceTemplate{
+		URITemplate: "obs://{instance}/screenshot/{sourceName}",
+		Name:        "obs-screenshot",
+		Title:       "OBS Screenshot Frame",
+		Description: "Latest raw binary image captured by a screenshot monitoring source.",
+		MIMEType:    "image/png",
+	}, s.handleReadScreenshotResource)
+
+	s.mcpServer.AddResourceTemplate(&mcpsdk.ResourceTemplate{
+		URITemplate: "obs://{instance}/canvas/{canvasUuid}",
+		Name:        "obs-canvas",
+		Title:       "OBS 30–33 Canvas",
+		Description: "Canvas metadata and its scene list.",
+		MIMEType:    "application/json",
+	}, s.handleReadCanvasResource)
+
+	// Native MCP Apps (io.modelcontextprotocol/ui) concrete resources
+	connectDomains := []string{}
+	if s.cfg.Web.Enabled {
+		connectDomains = []string{s.cfg.Web.BaseURL()}
+	}
+	for _, app := range mcpapps.AllApps() {
+		appDef := app
+		s.mcpServer.AddResource(&mcpsdk.Resource{
+			URI:         appDef.URI,
+			Name:        appDef.Name,
+			Title:       appDef.Title,
+			Description: appDef.Description,
+			MIMEType:    mcpapps.MIMETypeMCPApp,
+			Icons:       BrandIcons(),
+			Meta:        mcpapps.ResourceMeta(connectDomains, appDef.PrefersBorder),
+		}, func(_ context.Context, req *mcpsdk.ReadResourceRequest) (*mcpsdk.ReadResourceResult, error) {
+			html := mcpapps.LoadBundleHTML(s.appBundleFS, appDef)
+			return &mcpsdk.ReadResourceResult{
+				Contents: []*mcpsdk.ResourceContents{
+					{
+						URI:      req.Params.URI,
+						MIMEType: mcpapps.MIMETypeMCPApp,
+						Text:     html,
+						Meta:     mcpapps.ResourceMeta(connectDomains, appDef.PrefersBorder),
+					},
+				},
+			}, nil
+		})
+	}
+
+	// Register initial concrete scene resources if OBS is already connected.
+	s.syncConcreteSceneResources()
+}
+
+func (s *Server) syncConcreteSceneResources() {
+	if s.obsMgr == nil {
+		return
+	}
+	ctx := context.Background()
+	for _, inst := range s.obsMgr.Names() {
+		ctrl, _, err := s.obsMgr.Get(inst)
+		if err != nil || !ctrl.IsConnected() {
+			continue
+		}
+		scenes, _, _, err := ctrl.GetSceneList(ctx, "")
+		if err != nil {
+			continue
+		}
+		for _, sc := range scenes {
+			uri := SceneURI(inst, sc)
+			s.mcpServer.AddResource(&mcpsdk.Resource{
+				URI:         uri,
+				Name:        fmt.Sprintf("%s/%s", inst, sc),
+				Title:       fmt.Sprintf("Scene: %s (%s)", sc, inst),
+				Description: "Live OBS scene snapshot",
 				MIMEType:    "application/json",
-			},
-			s.handleScreenshotURLResourceRead,
-		)
-		resourceCount++
-		log.Println("Screenshot URL resource registered (HTTP server enabled)")
-	}
-
-	// Register scene presets as resources with a URI template
-	// This allows accessing presets at obs://preset/{presetName}
-	s.mcpServer.AddResourceTemplate(
-		&mcpsdk.ResourceTemplate{
-			URITemplate: "obs://preset/{presetName}",
-			Name:        "Scene Preset",
-			Description: "Saved source visibility configuration for a scene",
-			MIMEType:    "application/json",
-		},
-		s.handlePresetResourceRead,
-	)
-	resourceCount++
-
-	// Register MCP-UI resources (only if HTTP server is enabled)
-	if s.httpServer != nil {
-		s.registerUIResources(&resourceCount)
-	}
-
-	log.Printf("Resource handlers registered successfully (%d resources)", resourceCount)
-}
-
-// registerUIResources registers UI resources for MCP-UI protocol support
-func (s *Server) registerUIResources(resourceCount *int) {
-	// Status Dashboard UI
-	s.mcpServer.AddResourceTemplate(
-		&mcpsdk.ResourceTemplate{
-			URITemplate: UIStatusDashboardURI,
-			Name:        "OBS Status Dashboard",
-			Description: "Interactive status dashboard with connection info, recording/streaming state, and scene overview",
-			MIMEType:    "text/html",
-		},
-		s.handleUIStatusResource,
-	)
-	*resourceCount++
-
-	// Scene Preview UI
-	s.mcpServer.AddResourceTemplate(
-		&mcpsdk.ResourceTemplate{
-			URITemplate: UIScenePreviewURI,
-			Name:        "Scene Preview",
-			Description: "Visual scene grid with thumbnails for interactive scene switching",
-			MIMEType:    "text/html",
-		},
-		s.handleUIScenePreviewResource,
-	)
-	*resourceCount++
-
-	// Audio Mixer UI
-	s.mcpServer.AddResourceTemplate(
-		&mcpsdk.ResourceTemplate{
-			URITemplate: UIAudioMixerURI,
-			Name:        "Audio Mixer",
-			Description: "Audio input controls with volume sliders and mute toggles",
-			MIMEType:    "text/html",
-		},
-		s.handleUIAudioMixerResource,
-	)
-	*resourceCount++
-
-	// Screenshot Gallery UI
-	s.mcpServer.AddResourceTemplate(
-		&mcpsdk.ResourceTemplate{
-			URITemplate: UIScreenshotGalleryURI,
-			Name:        "Screenshot Gallery",
-			Description: "Live screenshot gallery from configured screenshot sources",
-			MIMEType:    "text/html",
-		},
-		s.handleUIScreenshotGalleryResource,
-	)
-	*resourceCount++
-
-	log.Println("MCP-UI resources registered (4 UI resources)")
-}
-
-// handleUIStatusResource returns the status dashboard UI
-func (s *Server) handleUIStatusResource(ctx context.Context, request *mcpsdk.ReadResourceRequest) (*mcpsdk.ReadResourceResult, error) {
-	log.Printf("Handling UI resource read for: %s", request.Params.URI)
-
-	// Return URL reference to the HTTP-served UI
-	urlContent := fmt.Sprintf(`{"url": "%s/ui/status", "type": "url"}`, s.httpServer.GetAddr())
-
-	return &mcpsdk.ReadResourceResult{
-		Contents: []*mcpsdk.ResourceContents{
-			{
-				URI:      request.Params.URI,
-				MIMEType: "application/json",
-				Text:     urlContent,
-			},
-		},
-	}, nil
-}
-
-// handleUIScenePreviewResource returns the scene preview UI
-func (s *Server) handleUIScenePreviewResource(ctx context.Context, request *mcpsdk.ReadResourceRequest) (*mcpsdk.ReadResourceResult, error) {
-	log.Printf("Handling UI resource read for: %s", request.Params.URI)
-
-	urlContent := fmt.Sprintf(`{"url": "%s/ui/scenes", "type": "url"}`, s.httpServer.GetAddr())
-
-	return &mcpsdk.ReadResourceResult{
-		Contents: []*mcpsdk.ResourceContents{
-			{
-				URI:      request.Params.URI,
-				MIMEType: "application/json",
-				Text:     urlContent,
-			},
-		},
-	}, nil
-}
-
-// handleUIAudioMixerResource returns the audio mixer UI
-func (s *Server) handleUIAudioMixerResource(ctx context.Context, request *mcpsdk.ReadResourceRequest) (*mcpsdk.ReadResourceResult, error) {
-	log.Printf("Handling UI resource read for: %s", request.Params.URI)
-
-	urlContent := fmt.Sprintf(`{"url": "%s/ui/audio", "type": "url"}`, s.httpServer.GetAddr())
-
-	return &mcpsdk.ReadResourceResult{
-		Contents: []*mcpsdk.ResourceContents{
-			{
-				URI:      request.Params.URI,
-				MIMEType: "application/json",
-				Text:     urlContent,
-			},
-		},
-	}, nil
-}
-
-// handleUIScreenshotGalleryResource returns the screenshot gallery UI
-func (s *Server) handleUIScreenshotGalleryResource(ctx context.Context, request *mcpsdk.ReadResourceRequest) (*mcpsdk.ReadResourceResult, error) {
-	log.Printf("Handling UI resource read for: %s", request.Params.URI)
-
-	urlContent := fmt.Sprintf(`{"url": "%s/ui/screenshots", "type": "url"}`, s.httpServer.GetAddr())
-
-	return &mcpsdk.ReadResourceResult{
-		Contents: []*mcpsdk.ResourceContents{
-			{
-				URI:      request.Params.URI,
-				MIMEType: "application/json",
-				Text:     urlContent,
-			},
-		},
-	}, nil
-}
-
-// handleResourceRead returns detailed information about a specific scene
-func (s *Server) handleResourceRead(ctx context.Context, request *mcpsdk.ReadResourceRequest) (*mcpsdk.ReadResourceResult, error) {
-	uri := request.Params.URI
-	log.Printf("Handling resource read request for URI: %s", uri)
-
-	// Extract scene name from URI (format: obs://scene/{scene_name})
-	sceneName, err := extractSceneNameFromURI(uri)
-	if err != nil {
-		return nil, fmt.Errorf("invalid resource URI: %w", err)
-	}
-
-	// Get scene details from OBS
-	scene, err := s.obsClient.GetSceneByName(sceneName)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get scene details: %w", err)
-	}
-
-	// Get current scene to determine if this one is active
-	_, currentScene, err := s.obsClient.GetSceneList()
-	if err != nil {
-		log.Printf("Warning: failed to get current scene: %v", err)
-		currentScene = ""
-	}
-
-	// Build scene details
-	details := SceneDetails{
-		Name:        scene.Name,
-		IsActive:    sceneName == currentScene,
-		SceneIndex:  scene.Index,
-		Sources:     convertSourcesToMap(scene.Sources),
-		Description: fmt.Sprintf("Scene with %d sources", len(scene.Sources)),
-	}
-
-	// Marshal to JSON
-	jsonData, err := json.MarshalIndent(details, "", "  ")
-	if err != nil {
-		return nil, fmt.Errorf("failed to marshal scene details: %w", err)
-	}
-
-	result := &mcpsdk.ReadResourceResult{
-		Contents: []*mcpsdk.ResourceContents{
-			{
-				URI:      uri,
-				MIMEType: "application/json",
-				Text:     string(jsonData),
-			},
-		},
-	}
-
-	log.Printf("Returning scene details for: %s", sceneName)
-	return result, nil
-}
-
-// extractSceneNameFromURI extracts the scene name from a resource URI
-// Expected format: obs://scene/{scene_name}
-func extractSceneNameFromURI(uri string) (string, error) {
-	if len(uri) <= len(SceneURIPrefix) {
-		return "", fmt.Errorf("URI too short")
-	}
-	if uri[:len(SceneURIPrefix)] != SceneURIPrefix {
-		return "", fmt.Errorf("URI must start with %s", SceneURIPrefix)
-	}
-	return uri[len(SceneURIPrefix):], nil
-}
-
-// convertSourcesToMap converts OBS SceneSource structs to generic map format for JSON serialization
-func convertSourcesToMap(sources []obs.SceneSource) []map[string]interface{} {
-	result := make([]map[string]interface{}, len(sources))
-	for i, src := range sources {
-		result[i] = map[string]interface{}{
-			"id":       src.ID,
-			"name":     src.Name,
-			"type":     src.Type,
-			"enabled":  src.Enabled,
-			"visible":  src.Visible,
-			"locked":   src.Locked,
-			"x":        src.X,
-			"y":        src.Y,
-			"width":    src.Width,
-			"height":   src.Height,
-			"scale_x":  src.ScaleX,
-			"scale_y":  src.ScaleY,
-			"rotation": src.Rotation,
+				Icons:       BrandIcons(),
+			}, s.handleReadSceneResource)
 		}
 	}
-	return result
 }
 
-// handleScreenshotResourceRead returns the latest screenshot binary data for a screenshot source
-func (s *Server) handleScreenshotResourceRead(ctx context.Context, request *mcpsdk.ReadResourceRequest) (*mcpsdk.ReadResourceResult, error) {
-	uri := request.Params.URI
-	log.Printf("Handling screenshot resource read request for URI: %s", uri)
-
-	// Extract screenshot source name from URI (format: obs://screenshot/{sourceName})
-	sourceName, err := extractScreenshotNameFromURI(uri)
-	if err != nil {
-		return nil, fmt.Errorf("invalid screenshot resource URI: %w", err)
+func (s *Server) handleSubscribe(_ context.Context, req *mcpsdk.SubscribeRequest) error {
+	if req == nil || req.Params == nil || req.Params.URI == "" {
+		return fmt.Errorf("subscription URI required")
 	}
-
-	// Get screenshot source from database
-	source, err := s.storage.GetScreenshotSourceByName(ctx, sourceName)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get screenshot source: %w", err)
-	}
-
-	// Get latest screenshot for this source
-	screenshot, err := s.storage.GetLatestScreenshot(ctx, source.ID)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get latest screenshot: %w", err)
-	}
-
-	// Decode base64 image data to binary
-	imageData, err := base64.StdEncoding.DecodeString(screenshot.ImageData)
-	if err != nil {
-		return nil, fmt.Errorf("failed to decode screenshot image data (base64 length: %d): %w", len(screenshot.ImageData), err)
-	}
-
-	result := &mcpsdk.ReadResourceResult{
-		Contents: []*mcpsdk.ResourceContents{
-			{
-				URI:      uri,
-				MIMEType: screenshot.MimeType,
-				Blob:     imageData,
-			},
-		},
-	}
-
-	log.Printf("Returning screenshot data for source: %s (%d bytes)", sourceName, len(imageData))
-	return result, nil
+	s.subMu.Lock()
+	s.subscriptions[req.Params.URI]++
+	s.subMu.Unlock()
+	return nil
 }
 
-// handlePresetResourceRead returns detailed information about a specific scene preset
-func (s *Server) handlePresetResourceRead(ctx context.Context, request *mcpsdk.ReadResourceRequest) (*mcpsdk.ReadResourceResult, error) {
-	uri := request.Params.URI
-	log.Printf("Handling preset resource read request for URI: %s", uri)
-
-	// Extract preset name from URI (format: obs://preset/{presetName})
-	presetName, err := extractPresetNameFromURI(uri)
-	if err != nil {
-		return nil, fmt.Errorf("invalid preset resource URI: %w", err)
+func (s *Server) handleUnsubscribe(_ context.Context, req *mcpsdk.UnsubscribeRequest) error {
+	if req == nil || req.Params == nil || req.Params.URI == "" {
+		return nil
 	}
-
-	// Get preset from database
-	preset, err := s.storage.GetScenePreset(ctx, presetName)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get scene preset: %w", err)
+	s.subMu.Lock()
+	if cur := s.subscriptions[req.Params.URI]; cur <= 1 {
+		delete(s.subscriptions, req.Params.URI)
+	} else {
+		s.subscriptions[req.Params.URI] = cur - 1
 	}
-
-	// Format preset as JSON
-	presetData := map[string]interface{}{
-		"name":        preset.Name,
-		"scene_name":  preset.SceneName,
-		"sources":     preset.Sources,
-		"created_at":  preset.CreatedAt.Format("2006-01-02T15:04:05Z07:00"),
-		"description": fmt.Sprintf("Preset for scene '%s' with %d sources", preset.SceneName, len(preset.Sources)),
-	}
-
-	jsonData, err := json.MarshalIndent(presetData, "", "  ")
-	if err != nil {
-		return nil, fmt.Errorf("failed to marshal preset details: %w", err)
-	}
-
-	result := &mcpsdk.ReadResourceResult{
-		Contents: []*mcpsdk.ResourceContents{
-			{
-				URI:      uri,
-				MIMEType: "application/json",
-				Text:     string(jsonData),
-			},
-		},
-	}
-
-	log.Printf("Returning preset details for: %s", presetName)
-	return result, nil
+	s.subMu.Unlock()
+	return nil
 }
 
-// extractScreenshotNameFromURI extracts the screenshot source name from a resource URI
-// Expected format: obs://screenshot/{sourceName}
-func extractScreenshotNameFromURI(uri string) (string, error) {
-	if len(uri) <= len(ScreenshotURIPrefix) {
-		return "", fmt.Errorf("URI too short")
+func parseOBSURI(rawURI, expectedKind string) (instance, name string, err error) {
+	u, err := url.Parse(rawURI)
+	if err != nil || u.Scheme != "obs" {
+		return "", "", fmt.Errorf("invalid obs:// URI %q", rawURI)
 	}
-	if uri[:len(ScreenshotURIPrefix)] != ScreenshotURIPrefix {
-		return "", fmt.Errorf("URI must start with %s", ScreenshotURIPrefix)
+	instance = u.Host
+	parts := strings.SplitN(strings.TrimPrefix(u.Path, "/"), "/", 2)
+	if len(parts) != 2 || parts[0] != expectedKind || parts[1] == "" {
+		return "", "", fmt.Errorf("expected obs://{instance}/%s/{name}, got %q", expectedKind, rawURI)
 	}
-	return uri[len(ScreenshotURIPrefix):], nil
+	decoded, err := url.PathUnescape(parts[1])
+	if err != nil {
+		return "", "", err
+	}
+	return instance, decoded, nil
 }
 
-// extractPresetNameFromURI extracts the preset name from a resource URI
-// Expected format: obs://preset/{presetName}
-func extractPresetNameFromURI(uri string) (string, error) {
-	if len(uri) <= len(PresetURIPrefix) {
-		return "", fmt.Errorf("URI too short")
+func (s *Server) handleReadSceneResource(ctx context.Context, req *mcpsdk.ReadResourceRequest) (*mcpsdk.ReadResourceResult, error) {
+	inst, sceneName, err := parseOBSURI(req.Params.URI, "scene")
+	if err != nil {
+		return nil, err
 	}
-	if uri[:len(PresetURIPrefix)] != PresetURIPrefix {
-		return "", fmt.Errorf("URI must start with %s", PresetURIPrefix)
+	ctrl, _, err := s.obsMgr.Get(inst)
+	if err != nil {
+		return nil, err
 	}
-	return uri[len(PresetURIPrefix):], nil
+	sc, err := ctrl.GetScene(ctx, sceneName)
+	if err != nil {
+		return nil, err
+	}
+	_, curProg, curPrev, _ := ctrl.GetSceneList(ctx, "")
+	payload, _ := json.MarshalIndent(map[string]any{
+		"instance":   inst,
+		"scene":      sc,
+		"is_program": sc.Name == curProg,
+		"is_preview": sc.Name == curPrev,
+	}, "", "  ")
+	return &mcpsdk.ReadResourceResult{
+		Contents: []*mcpsdk.ResourceContents{{
+			URI:      req.Params.URI,
+			MIMEType: "application/json",
+			Text:     string(payload),
+		}},
+	}, nil
 }
 
-// handleScreenshotURLResourceRead returns JSON with the HTTP URL for a screenshot source
-// This is a lightweight alternative to returning the binary screenshot data directly
-func (s *Server) handleScreenshotURLResourceRead(ctx context.Context, request *mcpsdk.ReadResourceRequest) (*mcpsdk.ReadResourceResult, error) {
-	uri := request.Params.URI
-	log.Printf("Handling screenshot URL resource read request for URI: %s", uri)
-
-	// Extract screenshot source name from URI (format: obs://screenshot-url/{sourceName})
-	sourceName, err := extractScreenshotURLNameFromURI(uri)
+func (s *Server) handleReadPresetResource(ctx context.Context, req *mcpsdk.ReadResourceRequest) (*mcpsdk.ReadResourceResult, error) {
+	inst, presetName, err := parseOBSURI(req.Params.URI, "preset")
 	if err != nil {
-		return nil, fmt.Errorf("invalid screenshot-url resource URI: %w", err)
+		return nil, err
 	}
-
-	// Verify the screenshot source exists
-	source, err := s.storage.GetScreenshotSourceByName(ctx, sourceName)
+	p, err := s.db.GetScenePreset(ctx, inst, presetName)
 	if err != nil {
-		return nil, fmt.Errorf("failed to get screenshot source: %w", err)
+		return nil, err
 	}
-
-	// Get latest screenshot for capture timestamp
-	screenshot, err := s.storage.GetLatestScreenshot(ctx, source.ID)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get latest screenshot: %w", err)
-	}
-
-	// Defensive nil check - resource should only be registered when httpServer is enabled
-	if s.httpServer == nil {
-		return nil, fmt.Errorf("HTTP server not available for screenshot URLs")
-	}
-
-	// Build JSON response with URL and metadata
-	urlData := map[string]interface{}{
-		"url":         s.httpServer.GetScreenshotURL(sourceName),
-		"source":      sourceName,
-		"captured_at": screenshot.CapturedAt.Format(time.RFC3339),
-		"format":      source.ImageFormat,
-		"mime_type":   screenshot.MimeType,
-	}
-
-	jsonData, err := json.MarshalIndent(urlData, "", "  ")
-	if err != nil {
-		return nil, fmt.Errorf("failed to marshal screenshot URL data: %w", err)
-	}
-
-	result := &mcpsdk.ReadResourceResult{
-		Contents: []*mcpsdk.ResourceContents{
-			{
-				URI:      uri,
-				MIMEType: "application/json",
-				Text:     string(jsonData),
-			},
-		},
-	}
-
-	log.Printf("Returning screenshot URL for source: %s", sourceName)
-	return result, nil
+	payload, _ := json.MarshalIndent(p, "", "  ")
+	return &mcpsdk.ReadResourceResult{
+		Contents: []*mcpsdk.ResourceContents{{
+			URI:      req.Params.URI,
+			MIMEType: "application/json",
+			Text:     string(payload),
+		}},
+	}, nil
 }
 
-// extractScreenshotURLNameFromURI extracts the screenshot source name from a screenshot-url resource URI
-// Expected format: obs://screenshot-url/{sourceName}
-func extractScreenshotURLNameFromURI(uri string) (string, error) {
-	if len(uri) <= len(ScreenshotURLURIPrefix) {
-		return "", fmt.Errorf("URI too short")
+func (s *Server) handleReadScreenshotResource(ctx context.Context, req *mcpsdk.ReadResourceRequest) (*mcpsdk.ReadResourceResult, error) {
+	inst, srcName, err := parseOBSURI(req.Params.URI, "screenshot")
+	if err != nil {
+		return nil, err
 	}
-	if uri[:len(ScreenshotURLURIPrefix)] != ScreenshotURLURIPrefix {
-		return "", fmt.Errorf("URI must start with %s", ScreenshotURLURIPrefix)
+	src, err := s.db.GetScreenshotSourceByName(ctx, inst, srcName)
+	if err != nil {
+		return nil, err
 	}
-	return uri[len(ScreenshotURLURIPrefix):], nil
+	shot, err := s.db.GetLatestScreenshot(ctx, src.ID)
+	if err != nil {
+		return nil, err
+	}
+	return &mcpsdk.ReadResourceResult{
+		Contents: []*mcpsdk.ResourceContents{{
+			URI:      req.Params.URI,
+			MIMEType: shot.MimeType,
+			Blob:     shot.ImageData,
+		}},
+	}, nil
+}
+
+func (s *Server) handleReadCanvasResource(ctx context.Context, req *mcpsdk.ReadResourceRequest) (*mcpsdk.ReadResourceResult, error) {
+	inst, canvasUUID, err := parseOBSURI(req.Params.URI, "canvas")
+	if err != nil {
+		return nil, err
+	}
+	ctrl, _, err := s.obsMgr.Get(inst)
+	if err != nil {
+		return nil, err
+	}
+	scenes, prog, prev, err := ctrl.GetSceneList(ctx, canvasUUID)
+	if err != nil {
+		return nil, err
+	}
+	payload, _ := json.MarshalIndent(map[string]any{
+		"instance":        inst,
+		"canvas_uuid":     canvasUUID,
+		"scenes":          scenes,
+		"current_program": prog,
+		"current_preview": prev,
+	}, "", "  ")
+	return &mcpsdk.ReadResourceResult{
+		Contents: []*mcpsdk.ResourceContents{{
+			URI:      req.Params.URI,
+			MIMEType: "application/json",
+			Text:     string(payload),
+		}},
+	}, nil
 }
