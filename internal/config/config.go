@@ -151,7 +151,7 @@ type Duration struct {
 
 // MarshalText implements encoding.TextMarshaler.
 func (d Duration) MarshalText() ([]byte, error) {
-	return []byte(d.Duration.String()), nil
+	return []byte(d.String()), nil
 }
 
 // UnmarshalText implements encoding.TextUnmarshaler.
@@ -255,7 +255,7 @@ func Load(path string, secrets SecretStore) (*Config, error) {
 		path = DefaultConfigPath()
 	}
 
-	data, err := os.ReadFile(path)
+	data, err := os.ReadFile(filepath.Clean(path)) //nolint:gosec // G304: path is explicit user/default config.toml path
 	if err != nil {
 		if !errors.Is(err, os.ErrNotExist) {
 			return nil, fmt.Errorf("read config %s: %w", path, err)

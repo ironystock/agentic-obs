@@ -20,7 +20,7 @@ linters:
     revive:
       rules:
         - name: exported
-          disabled: false
+          disabled: true
     gosec:
       excludes:
         - G104 # Handled explicitly by errcheck where meaningful

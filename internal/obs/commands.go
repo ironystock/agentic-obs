@@ -764,9 +764,10 @@ func (c *Client) TakeScreenshot(ctx context.Context, opts ScreenshotOptions) ([]
 	}
 	dataURI := resp.ImageData
 	mimeType := "image/png"
-	if format == "jpg" {
+	switch format {
+	case "jpg":
 		mimeType = "image/jpeg"
-	} else if format == "webp" {
+	case "webp":
 		mimeType = "image/webp"
 	}
 	b64 := dataURI

@@ -171,9 +171,9 @@ func (s *Server) handleAPISceneThumbnail(w http.ResponseWriter, r *http.Request)
 		cached, ok := s.thumbCache[cacheKey]
 		s.thumbMu.RUnlock()
 		if ok && time.Now().Before(cached.expiresAt) {
-			w.Header().Set("Content-Type", cached.mimeType)
+			w.Header().Set("Content-Type", sanitizeImageMIME(cached.mimeType))
 			w.Header().Set("Cache-Control", fmt.Sprintf("private, max-age=%d", s.cfg.Web.ThumbnailCacheSec))
-			_, _ = w.Write(cached.data)
+			_, _ = w.Write(cached.data) //nolint:gosec // G705: cached binary image bytes served with strict image/* Content-Type and nosniff
 			return
 		}
 	}
@@ -202,9 +202,10 @@ func (s *Server) handleAPISceneThumbnail(w http.ResponseWriter, r *http.Request)
 		s.thumbMu.Unlock()
 	}
 
+	mime = sanitizeImageMIME(mime)
 	w.Header().Set("Content-Type", mime)
 	w.Header().Set("Cache-Control", fmt.Sprintf("private, max-age=%d", max(s.cfg.Web.ThumbnailCacheSec, 0)))
-	_, _ = w.Write(data)
+	_, _ = w.Write(data) //nolint:gosec // G705: binary image bytes served with strict image/* Content-Type and nosniff
 }
 
 func (s *Server) handleAPIAudio(w http.ResponseWriter, r *http.Request) {
@@ -319,14 +320,20 @@ func (s *Server) handleScreenshotImage(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "no captured screenshot available yet", http.StatusNotFound)
 		return
 	}
-	mime := shot.MimeType
-	if mime == "" {
-		mime = "image/png"
-	}
+	mime := sanitizeImageMIME(shot.MimeType)
 	w.Header().Set("Content-Type", mime)
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Length", strconv.Itoa(len(shot.ImageData)))
-	_, _ = w.Write(shot.ImageData)
+	_, _ = w.Write(shot.ImageData) //nolint:gosec // G705: binary image bytes served with strict image/* Content-Type and nosniff
+}
+
+func sanitizeImageMIME(mime string) string {
+	switch mime {
+	case "image/png", "image/jpeg", "image/webp":
+		return mime
+	default:
+		return "image/png"
+	}
 }
 
 func (s *Server) handleAPIHistory(w http.ResponseWriter, r *http.Request) {

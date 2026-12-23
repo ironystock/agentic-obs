@@ -69,7 +69,7 @@ func initCatalog() {
 
 		for i := range catType.NumField() {
 			field := catType.Field(i)
-			if !field.IsExported() || field.Type.Kind() != reflect.Ptr {
+			if !field.IsExported() || field.Type.Kind() != reflect.Pointer {
 				continue
 			}
 			category := field.Name
@@ -98,14 +98,14 @@ func initCatalog() {
 					if mt.IsVariadic() && argType.Kind() == reflect.Slice {
 						argType = argType.Elem()
 					}
-					if argType.Kind() == reflect.Ptr && argType.Elem().Kind() == reflect.Struct {
+					if argType.Kind() == reflect.Pointer && argType.Elem().Kind() == reflect.Struct {
 						paramsType = argType.Elem()
 						params = extractStructFields(paramsType)
 					}
 				}
 
 				var respFields []ParamMeta
-				if mt.Out(0).Kind() == reflect.Ptr && mt.Out(0).Elem().Kind() == reflect.Struct {
+				if mt.Out(0).Kind() == reflect.Pointer && mt.Out(0).Elem().Kind() == reflect.Struct {
 					respFields = extractStructFields(mt.Out(0).Elem())
 				}
 
@@ -150,7 +150,7 @@ func extractStructFields(t reflect.Type) []ParamMeta {
 		if name == "" {
 			name = f.Name
 		}
-		optional := strings.Contains(opts, "omitempty") || f.Type.Kind() == reflect.Ptr
+		optional := strings.Contains(opts, "omitempty") || f.Type.Kind() == reflect.Pointer
 		fields = append(fields, ParamMeta{
 			Name:     name,
 			Type:     friendlyTypeName(f.Type),
@@ -161,7 +161,7 @@ func extractStructFields(t reflect.Type) []ParamMeta {
 }
 
 func friendlyTypeName(t reflect.Type) string {
-	for t.Kind() == reflect.Ptr {
+	for t.Kind() == reflect.Pointer {
 		t = t.Elem()
 	}
 	switch t.Kind() {

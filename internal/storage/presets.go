@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -63,7 +64,7 @@ func (db *DB) GetScenePreset(ctx context.Context, instance, name string) (*Scene
 		SELECT id, instance, name, scene_name, sources, created_at, updated_at
 		FROM scene_presets WHERE instance = ? AND name = ?
 	`, instance, name).Scan(&p.ID, &p.Instance, &p.Name, &p.SceneName, &sourcesJSON, &createdAt, &updatedAt)
-	if err == sql.ErrNoRows {
+	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("preset %q not found on instance %q", name, instance)
 	}
 	if err != nil {
@@ -101,7 +102,7 @@ func (db *DB) ListScenePresets(ctx context.Context, instance, sceneName string) 
 	if err != nil {
 		return nil, fmt.Errorf("list presets: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var out []*ScenePreset
 	for rows.Next() {

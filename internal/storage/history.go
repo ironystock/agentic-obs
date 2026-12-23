@@ -82,7 +82,7 @@ func (db *DB) ListRecentActions(ctx context.Context, toolName string, limit int)
 	if err != nil {
 		return nil, fmt.Errorf("list actions: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	out := make([]ActionRecord, 0)
 	for rows.Next() {
@@ -128,7 +128,7 @@ func (db *DB) GetActionStats(ctx context.Context) (*ActionStats, error) {
 	if err != nil {
 		return nil, fmt.Errorf("query top tools: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		var item ToolCountStat
 		if err := rows.Scan(&item.ToolName, &item.Count); err == nil {

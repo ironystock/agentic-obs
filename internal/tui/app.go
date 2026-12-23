@@ -692,7 +692,7 @@ func (m *Model) renderAudio() string {
 			if ch.VolumeDB <= -99 {
 				dbLabel = "  -∞ dB"
 			}
-			sb.WriteString(fmt.Sprintf("%s%s %s  [%s] %s\n", cursor, name, muteTag, bar, dbLabel))
+			fmt.Fprintf(&sb, "%s%s %s  [%s] %s\n", cursor, name, muteTag, bar, dbLabel)
 		}
 	}
 	return m.styles.Card.Width(max(56, m.width-2)).Render(strings.TrimRight(sb.String(), "\n"))
@@ -716,13 +716,13 @@ func (m *Model) renderAutomation() string {
 			if r.Enabled {
 				state = m.styles.BadgePrev.Render("ON ")
 			}
-			sb.WriteString(fmt.Sprintf("%s%s  %-24s  [%s]  runs=%d\n", cursor, state, truncate(name, 24), r.TriggerType, r.RunCount))
+			fmt.Fprintf(&sb, "%s%s  %-24s  [%s]  runs=%d\n", cursor, state, truncate(name, 24), r.TriggerType, r.RunCount)
 		}
 	}
 	if len(m.executions) > 0 {
 		sb.WriteString("\n" + m.styles.Title.Render("Recent Executions") + "\n")
 		for _, ex := range m.executions[:min(5, len(m.executions))] {
-			sb.WriteString(fmt.Sprintf("  %-22s  %-10s  %dms\n", truncate(ex.RuleName, 22), ex.Status, ex.DurationMs))
+			fmt.Fprintf(&sb, "  %-22s  %-10s  %dms\n", truncate(ex.RuleName, 22), ex.Status, ex.DurationMs)
 		}
 	}
 	return m.styles.Card.Width(max(56, m.width-2)).Render(strings.TrimRight(sb.String(), "\n"))
@@ -732,15 +732,15 @@ func (m *Model) renderActivity() string {
 	var sb strings.Builder
 	sb.WriteString(m.styles.Title.Render("MCP & Web Configuration"))
 	sb.WriteString("\n")
-	sb.WriteString(fmt.Sprintf("  Transport: %s   │   Tool Profile: %s   │   Web: %s   │   MCP HTTP: %s/mcp\n",
+	fmt.Fprintf(&sb, "  Transport: %s   │   Tool Profile: %s   │   Web: %s   │   MCP HTTP: %s/mcp\n",
 		m.opts.Config.MCP.Transport,
 		m.opts.Config.MCP.ToolProfile,
 		m.opts.Config.Web.BaseURL(),
 		m.opts.Config.Web.BaseURL(),
-	))
+	)
 	if m.stats != nil {
-		sb.WriteString(fmt.Sprintf("  Total Actions: %d (OK: %d, Err: %d, Avg: %.1fms)\n",
-			m.stats.TotalActions, m.stats.SuccessfulActions, m.stats.FailedActions, m.stats.AvgDurationMs))
+		fmt.Fprintf(&sb, "  Total Actions: %d (OK: %d, Err: %d, Avg: %.1fms)\n",
+			m.stats.TotalActions, m.stats.SuccessfulActions, m.stats.FailedActions, m.stats.AvgDurationMs)
 	}
 	sb.WriteString("\n" + m.styles.Title.Render("Recent Action Audit Log") + "\n")
 	if len(m.history) == 0 {
@@ -751,8 +751,8 @@ func (m *Model) renderActivity() string {
 			if !h.Success {
 				okTag = "ERR"
 			}
-			sb.WriteString(fmt.Sprintf("  [%s] %-16s %-16s %4dms  (%s)\n",
-				okTag, truncate(h.ToolName, 16), truncate(h.Action, 16), h.DurationMs, h.Instance))
+			fmt.Fprintf(&sb, "  [%s] %-16s %-16s %4dms  (%s)\n",
+				okTag, truncate(h.ToolName, 16), truncate(h.Action, 16), h.DurationMs, h.Instance)
 		}
 	}
 	return m.styles.Card.Width(max(56, m.width-2)).Render(strings.TrimRight(sb.String(), "\n"))

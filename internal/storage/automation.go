@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -116,7 +117,7 @@ func (db *DB) GetAutomationRuleByName(ctx context.Context, name string) (*Automa
 		FROM automation_rules WHERE name = ?
 	`, name)
 	r, err := scanAutomationRule(row)
-	if err == sql.ErrNoRows {
+	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("automation rule %q not found", name)
 	}
 	return r, err
@@ -140,7 +141,7 @@ func (db *DB) ListAutomationRules(ctx context.Context, enabledOnly bool) ([]*Aut
 	if err != nil {
 		return nil, fmt.Errorf("list automation rules: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var out []*AutomationRule
 	for rows.Next() {
@@ -294,7 +295,7 @@ func (db *DB) ListRuleExecutions(ctx context.Context, ruleID int64, limit int) (
 	if err != nil {
 		return nil, fmt.Errorf("list rule executions: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	out := make([]RuleExecution, 0)
 	for rows.Next() {

@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -82,7 +83,7 @@ func (db *DB) GetScreenshotSourceByName(ctx context.Context, instance, name stri
 		SELECT id, instance, name, source_name, cadence_ms, image_format, image_width, image_height, quality, enabled, created_at, updated_at
 		FROM screenshot_sources WHERE instance = ? AND name = ?
 	`, instance, name).Scan(&s.ID, &s.Instance, &s.Name, &s.SourceName, &s.CadenceMs, &s.ImageFormat, &s.ImageWidth, &s.ImageHeight, &s.Quality, &enabled, &createdAt, &updatedAt)
-	if err == sql.ErrNoRows {
+	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("screenshot source %q not found on instance %q", name, instance)
 	}
 	if err != nil {
@@ -115,7 +116,7 @@ func (db *DB) ListScreenshotSources(ctx context.Context, instance string) ([]*Sc
 	if err != nil {
 		return nil, fmt.Errorf("list screenshot sources: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var out []*ScreenshotSource
 	for rows.Next() {
@@ -204,7 +205,7 @@ func (db *DB) GetLatestScreenshot(ctx context.Context, sourceID int64) (*Screens
 		FROM screenshots WHERE source_id = ?
 		ORDER BY captured_at DESC, id DESC LIMIT 1
 	`, sourceID).Scan(&s.ID, &s.SourceID, &s.ImageData, &s.MimeType, &s.SizeBytes, &capturedAt)
-	if err == sql.ErrNoRows {
+	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("no screenshots found for source id %d", sourceID)
 	}
 	if err != nil {

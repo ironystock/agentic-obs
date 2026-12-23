@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"time"
@@ -120,7 +121,7 @@ func newDoctorCmd(opts *GlobalOptions) *cobra.Command {
 			// Keyring check
 			if opts.Secrets != nil {
 				_, kErr := opts.Secrets.Get(config.KeyringUserForInstance("__doctor_probe__"))
-				if kErr == nil || kErr == config.ErrSecretNotFound {
+				if kErr == nil || errors.Is(kErr, config.ErrSecretNotFound) {
 					checks = append(checks, doctorCheck{Name: "keyring", Status: "ok", Detail: "OS keyring accessible"})
 				} else {
 					checks = append(checks, doctorCheck{Name: "keyring", Status: "warn", Detail: fmt.Sprintf("keyring probe warning: %v", kErr)})
@@ -208,9 +209,10 @@ func newDoctorCmd(opts *GlobalOptions) *cobra.Command {
 				_, _ = fmt.Fprintf(out, "agentic-obs doctor (%s)\n", buildinfo.FullVersion())
 				for _, ck := range checks {
 					tag := "[OK]  "
-					if ck.Status == "warn" {
+					switch ck.Status {
+					case "warn":
 						tag = "[WARN]"
-					} else if ck.Status == "fail" {
+					case "fail":
 						tag = "[FAIL]"
 					}
 					_, _ = fmt.Fprintf(out, "  %s %-14s %s\n", tag, ck.Name, ck.Detail)

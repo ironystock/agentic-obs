@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"time"
 )
@@ -93,7 +94,7 @@ func (db *DB) GetTask(ctx context.Context, id string) (*MCPTask, error) {
 		SELECT id, kind, instance, status, progress, message, input_json, result_json, error, ttl_seconds, created_at, updated_at, completed_at
 		FROM mcp_tasks WHERE id = ?
 	`, id).Scan(&t.ID, &t.Kind, &t.Instance, &t.Status, &t.Progress, &t.Message, &t.InputJSON, &t.ResultJSON, &t.Error, &t.TTLSeconds, &createdAt, &updatedAt, &completedAt)
-	if err == sql.ErrNoRows {
+	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("task %q not found", id)
 	}
 	if err != nil {
@@ -132,7 +133,7 @@ func (db *DB) ListTasks(ctx context.Context, status string, limit int) ([]MCPTas
 	if err != nil {
 		return nil, fmt.Errorf("list tasks: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	out := make([]MCPTask, 0)
 	for rows.Next() {
