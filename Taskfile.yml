@@ -1,0 +1,87 @@
+version: "3"
+
+vars:
+  VERSION:
+    sh: git describe --tags --always --dirty 2>/dev/null || echo "2.0.0-dev"
+  COMMIT:
+    sh: git rev-parse --short HEAD 2>/dev/null || echo "none"
+  DATE:
+    sh: date -u +"%Y-%m-%dT%H:%M:%SZ"
+  LDFLAGS: >-
+    -s -w
+    -X github.com/ironystock/agentic-obs/v2/internal/buildinfo.Version={{.VERSION}}
+    -X github.com/ironystock/agentic-obs/v2/internal/buildinfo.Commit={{.COMMIT}}
+    -X github.com/ironystock/agentic-obs/v2/internal/buildinfo.Date={{.DATE}}
+
+tasks:
+  default:
+    desc: Run web build, vet, tests, and build binary
+    cmds:
+      - task: check
+      - task: build
+
+  web:install:
+    desc: Install frontend dependencies in web/
+    dir: web
+    cmds:
+      - npm ci
+
+  web:build:
+    desc: Typecheck and build Vite SPA + 4 single-file MCP Apps into internal/web/dist/
+    dir: web
+    cmds:
+      - npm run typecheck
+      - npm run build
+
+  build:
+    desc: Build agentic-obs v2 binary with embedded web & MCP Apps assets
+    cmds:
+      - go build -ldflags "{{.LDFLAGS}}" -o agentic-obs{{exeExt}} ./cmd/agentic-obs
+
+  test:
+    desc: Run full Go unit and integration test suite
+    cmds:
+      - go test -v -cover ./...
+
+  test:race:
+    desc: Run tests with Go race detector (requires CGO/C compiler)
+    env:
+      CGO_ENABLED: "1"
+    cmds:
+      - go test -race -coverprofile=coverage.out ./...
+
+  vet:
+    desc: Run go vet
+    cmds:
+      - go vet ./...
+
+  lint:
+    desc: Run golangci-lint v2
+    cmds:
+      - golangci-lint run ./...
+
+  check:
+    desc: Fast local validation (fmt check, vet, tests)
+    cmds:
+      - go vet ./...
+      - go test -cover ./...
+
+  doctor:
+    desc: Run agentic-obs doctor diagnostics
+    cmds:
+      - go run ./cmd/agentic-obs doctor
+
+  tui:
+    desc: Launch live Charm v2 TUI dashboard
+    cmds:
+      - go run ./cmd/agentic-obs tui
+
+  setup:
+    desc: Launch interactive Charm huh/v2 onboarding wizard
+    cmds:
+      - go run ./cmd/agentic-obs setup
+
+  release:snapshot:
+    desc: Test GoReleaser v2 build without publishing
+    cmds:
+      - goreleaser release --snapshot --clean

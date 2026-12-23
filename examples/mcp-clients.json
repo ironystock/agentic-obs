@@ -1,0 +1,30 @@
+{
+  "claude_desktop_stdio_hybrid": {
+    "mcpServers": {
+      "agentic-obs": {
+        "command": "agentic-obs",
+        "args": ["serve", "--tool-profile", "hybrid"]
+      }
+    }
+  },
+  "claude_desktop_compact_code_mode": {
+    "mcpServers": {
+      "agentic-obs": {
+        "command": "agentic-obs",
+        "args": ["serve", "--tool-profile", "code"]
+      }
+    }
+  },
+  "streamable_http_mcp_2026_07_28": {
+    "mcpServers": {
+      "agentic-obs": {
+        "type": "streamable-http",
+        "url": "http://127.0.0.1:8765/mcp",
+        "headers": {
+          "Authorization": "Bearer ${AGENTIC_OBS_AUTH_TOKEN}"
+        }
+      }
+    }
+  },
+  "server_card_discovery_url": "http://127.0.0.1:8765/.well-known/mcp/server-card.json"
+}

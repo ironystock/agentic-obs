@@ -1,40 +1,43 @@
 #!/bin/bash
-# Pre-commit hook: Ensure Go code is formatted and passes static analysis
+# Pre-commit hook for agentic-obs v2
 #
 # Installation:
 #   cp scripts/pre-commit .git/hooks/pre-commit
 #   chmod +x .git/hooks/pre-commit
-#
-# To skip this hook (not recommended), use: git commit --no-verify
 
 set -e
 
-echo "Running pre-commit checks..."
+echo "Running agentic-obs v2 pre-commit checks..."
 
-# Find files that need formatting
-UNFORMATTED=$(gofmt -l . 2>/dev/null)
-
+# 1. Go formatting
+UNFORMATTED=$(gofmt -l .)
 if [ -n "$UNFORMATTED" ]; then
-    echo ""
-    echo "❌ Go files need formatting. Run 'gofmt -w .' to fix:"
-    echo ""
-    echo "$UNFORMATTED" | while read -r file; do
-        echo "   $file"
-    done
-    echo ""
-    echo "Quick fix: gofmt -w \$(gofmt -l .)"
+    echo "Go files need formatting (run 'gofmt -w .'):"
+    echo "$UNFORMATTED"
     exit 1
 fi
-echo "✓ gofmt: all files formatted"
+echo "  OK gofmt"
 
-# Run go vet for static analysis
-if ! go vet ./... 2>/dev/null; then
-    echo ""
-    echo "❌ go vet found issues. Please fix before committing."
+# 2. MCP stdio framing purity & zero deprecated v1 deps
+if grep -rn --include='*.go' --exclude='*_test.go' 'fmt\.Print' internal/; then
+    echo "ERROR: fmt.Print* found in internal/ — use log/slog (stderr) or explicit io.Writer."
     exit 1
 fi
-echo "✓ go vet: no issues"
+if grep -Eq 'mcpui-go|charmbracelet/(bubbletea|bubbles|lipgloss|glamour|huh|fang)' go.mod; then
+    echo "ERROR: deprecated v1 dependency found in go.mod."
+    exit 1
+fi
+echo "  OK stdio purity & dependencies"
 
-echo ""
-echo "All pre-commit checks passed!"
-exit 0
+# 3. Go vet
+go vet ./...
+echo "  OK go vet"
+
+# 4. Docs & skills verification when markdown or skills are staged
+STAGED_DOCS=$(git diff --cached --name-only --diff-filter=ACM | grep -E '(\.md$|^skills/)' || true)
+if [ -n "$STAGED_DOCS" ]; then
+    ./scripts/verify-docs.sh
+    ./scripts/verify-skills.sh
+fi
+
+echo "All pre-commit checks passed."

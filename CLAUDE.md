@@ -1,224 +1,66 @@
-# CLAUDE.MD
+# CLAUDE.md — agentic-obs v2 Developer Guide
 
-Context for AI assistants working on the agentic-obs project.
+This file provides authoritative architecture and coding guidance for contributors and coding agents working in `github.com/ironystock/agentic-obs/v2`.
 
-## Project Overview
+## Stack & Toolchain
 
-**agentic-obs** is an MCP (Model Context Protocol) server providing AI assistants with programmatic control over OBS Studio via the WebSocket API.
+- **Go**: `1.27` (`toolchain go1.27.5`), module path `github.com/ironystock/agentic-obs/v2`, entry point `cmd/agentic-obs/main.go`.
+- **MCP SDK**: `github.com/modelcontextprotocol/go-sdk v1.9.1` targeting **MCP `2026-07-28`** (`ServerCapabilities.AddExtension`, SEP-2322 Multi Round-Trip `InputRequests`, Streamable HTTP `/mcp`, `SetCacheable`, `AddReceivingCustomMethod`).
+- **OBS Client**: `github.com/andreykaipov/goobs v1.11.1` (obs-websocket v5.7+, OBS 30–33 canvases, timeouts, `slog` logger adapter, reflection-indexed `obs.Catalog()`).
+- **Code Mode Sandbox**: `github.com/dop251/goja` pure-Go JS runtime (`internal/codemode`) with timeout, call budget, `dry_run`, and unified destructive-action guard.
+- **Storage**: `modernc.org/sqlite v1.64.0` (pure Go, runtime state only — WAL mode, `busy_timeout(5000)`, versioned migrations, binary `BLOB` screenshots, `mcp_tasks`).
+- **Config & Secrets**: `github.com/pelletier/go-toml/v2` (`config.toml` in `os.UserConfigDir()/agentic-obs/`) + `github.com/zalando/go-keyring`.
+- **CLI & TUI**: `github.com/spf13/cobra` + **Charm v2** (`charm.land/{fang,bubbletea,bubbles,lipgloss,glamour,huh}/v2`).
+- **Frontend & MCP Apps**: `web/` (Vite 6 + React 19 + TypeScript + Tailwind v4 + `@modelcontextprotocol/ext-apps/react` v2.2.0 + `vite-plugin-singlefile`), compiled into `internal/web/dist/` and embedded via `//go:embed all:dist`.
 
-**Current Status:** 81 Tools | 4 Resources | 14 Prompts | 4 Skills
+## Repository Layout
 
-## Project Structure
-
-```
-agentic-obs/
-├── main.go                 # Entry point (MCP server or TUI dashboard)
-├── config/config.go        # Configuration management
-├── internal/
-│   ├── mcp/
-│   │   ├── server.go       # MCP server lifecycle
-│   │   ├── tools.go        # Tool registration (81 tools)
-│   │   ├── resources.go    # Resource handlers (4 types)
-│   │   ├── prompts.go      # Prompt definitions (14 prompts)
-│   │   ├── completions.go  # Autocomplete handler
-│   │   ├── elicitation.go  # User confirmation for high-risk tools
-│   │   ├── help.go         # Help tool
-│   │   └── interfaces.go   # OBSClient interface
-│   ├── obs/
-│   │   ├── client.go       # WebSocket client
-│   │   ├── commands.go     # OBS command implementations
-│   │   └── events.go       # Event handling
-│   ├── docs/               # Embedded documentation (go:embed)
-│   ├── storage/            # SQLite persistence
-│   ├── http/               # Web dashboard & API (/docs/ endpoints)
-│   ├── screenshot/         # Background capture
-│   └── tui/                # Terminal dashboard (4 views)
-├── skills/                 # Claude Skills (4 packages)
-├── examples/               # Usage examples
-├── docs/                   # Additional documentation
-└── design/                 # Architecture & decisions
-```
-
-## Key Technologies
-
-| Component | Package | Version |
-|-----------|---------|---------|
-| MCP SDK | `github.com/modelcontextprotocol/go-sdk` | 1.1.0 |
-| OBS Client | `github.com/andreykaipov/goobs` | 1.5.6 |
-| SQLite | `modernc.org/sqlite` | latest |
-| TUI | `github.com/charmbracelet/bubbletea` | 1.3.3 |
-| Markdown (HTML) | `github.com/yuin/goldmark` | 1.7.x |
-| Markdown (Terminal) | `github.com/charmbracelet/glamour` | 0.8.x |
-
-## Communication Flow
-
-```
-AI Assistant (Claude)
-    ↕ stdio (JSON-RPC)
-MCP Server (agentic-obs)
-    ├─ Tools (81) ─────────┐
-    ├─ Resources (4) ──────┼─→ OBS Client ─→ OBS Studio
-    ├─ Prompts (13) ───────┘      ↕ WebSocket (4455)
-    └─ Storage ─────────────→ SQLite
-
-Web Dashboard (localhost:8765)
-    ↕ HTTP/REST
-HTTP Server
-    └─ StatusProvider/ActionExecutor interfaces
+```text
+cmd/agentic-obs/       Minimal entry point calling internal/cli.Execute
+docs.go                Root //go:embed for README.md, docs/*.md, skills/, design/*.svg
+internal/
+  automation/          Multi-instance EventBus + cron rule engine with cooldown & retention
+  buildinfo/           Build version/commit/date injected via -ldflags
+  cli/                 Cobra + Fang v2 commands (serve, tui, setup, doctor, config, version)
+  codemode/            Searchable obs-websocket v5.7+ catalog + pure-Go goja JS sandbox
+  config/              Unified TOML config, env overrides, OS keyring SecretStore, redaction
+  docs/                Single-source markdown renderer (goldmark v1.8 + bluemonday + glamour v2)
+  mcp/                 MCP 2026-07-28 server, hybrid tools, SEP-2322 elicitation, Skills, Tasks, Server Card
+  mcpapps/             Native MCP Apps (io.modelcontextprotocol/ui) loader & metadata builders
+  obs/                 Multi-instance Manager, single-goroutine supervisor, EventBus, raw/batch reflection dispatcher
+  screenshot/          Multi-instance periodic binary-BLOB screenshot workers with adaptive backoff
+  storage/             Runtime SQLite DB (presets, screenshots, action_history, automation, mcp_tasks)
+  tui/                 Live Charm v2 Broadcast Control Room dashboard + huh/v2 setup wizard
+  web/                 Go 1.22+ ServeMux HTTP server, REST/SSE, /mcp, Server Card, /setup, embedded dist/
+web/                   Vite + React 19 + Tailwind v4 SPA & 4 single-file MCP Apps source
+skills/                5 embedded Agent Skills served via io.modelcontextprotocol/skills
+docs/                  Canonical user documentation (embedded directly into the binary)
+design/                Architecture docs, roadmap, ADRs (see ADR-009 for v2 rebuild)
 ```
 
-## Development
+## Critical Invariants (Never Violate)
 
-### Running
+1. **Stdio Framing Purity**: NEVER use `fmt.Print*` anywhere in `internal/` (enforced by `.golangci.yml` `forbidigo`). All logging MUST go through `log/slog` writing strictly to `os.Stderr` or a configured log file. User-facing CLI commands write explicitly to `cmd.OutOrStdout()`.
+2. **SEP-2322 Elicitation**: On MCP `2026-07-28`, NEVER call `req.Session.Elicit(...)` synchronously inside a tool handler. Always return `&mcpsdk.CallToolResult{InputRequests: ..., RequestState: ...}` via `ConfirmDestructive` / `CheckURLSetupElicitation` (which automatically works on both 2026-07-28 clients and legacy clients via `go-sdk`'s `serverMultiRoundTripMiddleware`).
+3. **No Legacy `mcpui-go` or Charm v1**: All MCP Apps use native `io.modelcontextprotocol/ui` (`internal/mcpapps` + `@modelcontextprotocol/ext-apps/react`); all terminal UI uses `charm.land/*/v2`.
+4. **Config vs. Runtime State Separation**: Declarative config lives in `config.toml`, secrets in OS Keyring (`go-keyring`), and runtime state (presets, binary BLOB screenshots, audit logs, automation rules, durable MCP tasks) in SQLite.
+5. **Single-Source Docs & Skills**: Never copy markdown files into `internal/`; edit root `README.md`, `docs/*.md`, and `skills/*/SKILL.md` directly (embedded via root `docs.go`).
+
+## Common Commands
 
 ```bash
-# MCP server (default)
-go run main.go
+# Rebuild Vite SPA + 4 single-file MCP Apps bundles
+cd web && npm run typecheck && npm run build
 
-# TUI dashboard
-go run main.go --tui
+# Verify & test all Go packages
+go vet ./...
+go test -cover ./...
 
-# Build
-go build -o agentic-obs
+# Build v2 binary
+go build -o agentic-obs ./cmd/agentic-obs
+
+# Smoke-test CLI
+./agentic-obs version
+./agentic-obs config show
+./agentic-obs doctor --skip-obs
 ```
-
-### Testing
-
-```bash
-go test ./...
-```
-
-## Code Style
-
-- Follow standard Go conventions (gofmt, go vet)
-- Use meaningful variable names
-- Keep functions focused and concise
-- Always check errors, provide context
-- Use `internal/` for private packages
-
-## Common Tasks
-
-### Adding a New Tool
-
-1. Define schema in `internal/mcp/tools.go`:
-```go
-{
-    Name: "my_tool",
-    Description: "Does something useful",
-    InputSchema: myToolSchema,
-}
-```
-
-2. Implement handler:
-```go
-func (s *Server) handleMyTool(ctx context.Context, params json.RawMessage) (*mcpsdk.CallToolResult, error) {
-    // Implementation
-}
-```
-
-3. Register in `registerToolHandlers()`
-
-4. Add OBS command in `internal/obs/commands.go` if needed
-
-### Adding a New Resource
-
-1. Define in `internal/mcp/resources.go`
-2. Implement `handleResourceRead()` case
-3. Add to `handleResourcesList()`
-4. Add OBS event handlers for notifications
-
-### Adding a New Prompt
-
-1. Define in `internal/mcp/prompts.go`:
-```go
-{
-    Name: "my-prompt",
-    Description: "Description",
-    Arguments: []mcpsdk.PromptArgument{...},
-}
-```
-
-2. Add message generation in `handleGetPrompt()`
-
-### Updating Dependencies
-
-```bash
-go get -u github.com/modelcontextprotocol/go-sdk
-go get -u github.com/andreykaipov/goobs
-go mod tidy
-```
-
-## MCP Capabilities Summary
-
-### Tools (81 in 9 groups + meta)
-
-| Group | Count | Examples |
-|-------|-------|----------|
-| Core | 25 | `list_scenes`, `start_recording`, `get_obs_status`, `toggle_virtual_cam`, `save_replay_buffer`, `toggle_studio_mode`, `trigger_hotkey_by_name` |
-| Sources | 3 | `list_sources`, `toggle_source_visibility` |
-| Audio | 4 | `toggle_input_mute`, `set_input_volume` |
-| Layout | 6 | `save_scene_preset`, `apply_scene_preset` |
-| Visual | 4 | `create_screenshot_source`, `list_screenshot_sources` |
-| Design | 14 | `create_text_source`, `set_source_transform` |
-| Filters | 7 | `list_source_filters`, `toggle_source_filter` |
-| Transitions | 5 | `list_transitions`, `set_current_transition` |
-| Automation | 9 | `list_automation_rules`, `create_automation_rule`, `trigger_automation_rule` |
-| Meta | 4 | `help`, `get_tool_config`, `set_tool_config`, `list_tool_groups` (always enabled) |
-
-### Resources (4 types)
-
-| Type | URI Pattern | Content |
-|------|-------------|---------|
-| Scenes | `obs://scene/{name}` | Scene configuration JSON |
-| Screenshots | `obs://screenshot/{name}` | Binary image data |
-| Screenshot URLs | `obs://screenshot-url/{name}` | HTTP URL string |
-| Presets | `obs://preset/{name}` | Preset configuration JSON |
-
-### Prompts (13 workflows)
-
-`stream-launch`, `stream-teardown`, `audio-check`, `visual-check`, `health-check`, `problem-detection`, `preset-switcher`, `recording-workflow`, `scene-organizer`, `quick-status`, `scene-designer`, `source-management`, `visual-setup`, `automation-setup`
-
-## Key Design Decisions
-
-For detailed rationale, see [design/decisions/](design/decisions/).
-
-1. **Pure Go SQLite** (`modernc.org/sqlite`) - No CGO for easy cross-compilation
-2. **Persistent OBS Connection** - Single 1:1 connection with auto-reconnect
-3. **Scenes as Resources** - Enable MCP notifications for state synchronization
-4. **Tool Groups** - Configurable categories (Core, Visual, Layout, Audio, Sources, Design, Filters, Transitions, Automation)
-5. **Interface Pattern** - StatusProvider/ActionExecutor for web UI decoupling
-
-## Documentation Links
-
-| Document | Purpose |
-|----------|---------|
-| [README.md](README.md) | User documentation |
-| [CHANGELOG.md](CHANGELOG.md) | Version history |
-| [docs/BUILD.md](docs/BUILD.md) | Build, test, release |
-| [design/ARCHITECTURE.md](design/ARCHITECTURE.md) | System diagrams |
-| [design/ROADMAP.md](design/ROADMAP.md) | Future plans |
-| [design/decisions/](design/decisions/) | ADRs |
-| [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) | Common issues |
-| [docs/TOOLS.md](docs/TOOLS.md) | Detailed tool reference |
-
-## Testing Approach
-
-- **Storage tests**: `internal/storage/*_test.go`
-- **MCP tests**: `internal/mcp/*_test.go` (uses mock OBS client)
-- **Mock client**: `internal/mcp/testutil/mock_obs.go`
-
-## Known Constraints
-
-- Single OBS instance only (multi-instance planned)
-- OBS password stored unencrypted in SQLite (local deployment)
-- Resource notifications require persistent OBS connection
-
-## External References
-
-- [MCP Specification](https://modelcontextprotocol.io)
-- [OBS WebSocket Protocol](https://github.com/obsproject/obs-websocket/blob/master/docs/generated/protocol.md)
-- [goobs Documentation](https://pkg.go.dev/github.com/andreykaipov/goobs)
-
----
-
-**Last Updated:** 2025-12-19 | **Go:** 1.25.5 | **MCP SDK:** 1.1.0 | **goobs:** 1.5.6

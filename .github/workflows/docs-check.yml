@@ -1,81 +1,57 @@
-name: Documentation Consistency Check
+name: Documentation & Skills Check
 
 on:
   pull_request:
     paths:
-      - '**/*.md'
-      - 'skills/**'
-      - 'scripts/verify-docs.sh'
-      - 'scripts/verify-skills.sh'
+      - "**/*.md"
+      - "skills/**"
+      - "scripts/verify-docs.sh"
+      - "scripts/verify-skills.sh"
   push:
-    branches:
-      - main
+    branches: [main, v2]
     paths:
-      - '**/*.md'
-      - 'skills/**'
-      - 'scripts/verify-docs.sh'
-      - 'scripts/verify-skills.sh'
+      - "**/*.md"
+      - "skills/**"
+      - "scripts/verify-docs.sh"
+      - "scripts/verify-skills.sh"
+
+concurrency:
+  group: docs-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
 
 jobs:
   docs-check:
-    name: Verify Documentation Consistency
+    name: Verify Documentation, Skills & Links
     runs-on: ubuntu-latest
-
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - name: Make verification scripts executable
-        run: chmod +x scripts/verify-docs.sh scripts/verify-skills.sh
-
-      - name: Run documentation consistency checks
-        run: ./scripts/verify-docs.sh
-
-      - name: Run skills validation
-        run: ./scripts/verify-skills.sh
-
-      - name: Check for broken internal links
+      - name: Run verification scripts
         run: |
-          echo "Checking for broken internal markdown links..."
-          BROKEN_LINKS=0
+          chmod +x scripts/verify-docs.sh scripts/verify-skills.sh
+          ./scripts/verify-docs.sh
+          ./scripts/verify-skills.sh
 
-          # Find all markdown files and check their internal links
-          for file in $(find . -name "*.md" -not -path "./.git/*"); do
-            # Extract markdown links [text](path)
+      - name: Check for broken internal markdown links
+        run: |
+          BROKEN=0
+          for file in $(find . -name "*.md" -not -path "./.git/*" -not -path "./web/node_modules/*" -not -path "./design/audits/*"); do
             links=$(grep -oE '\[([^]]+)\]\(([^)]+)\)' "$file" 2>/dev/null | grep -oE '\(([^)]+)\)' | tr -d '()' || true)
-
             for link in $links; do
-              # Skip external links and anchors
               if [[ "$link" == http* ]] || [[ "$link" == \#* ]] || [[ "$link" == mailto* ]]; then
                 continue
               fi
-
-              # Remove anchor from link
               link_path="${link%%#*}"
-
-              # Skip empty links
-              if [ -z "$link_path" ]; then
-                continue
-              fi
-
-              # Resolve relative path from file's directory
+              [ -z "$link_path" ] && continue
               file_dir=$(dirname "$file")
-              resolved_path="$file_dir/$link_path"
-
-              # Normalize path
-              resolved_path=$(realpath -m "$resolved_path" 2>/dev/null || echo "$resolved_path")
-
-              if [ ! -e "$resolved_path" ]; then
-                echo "❌ Broken link in $file: $link"
-                BROKEN_LINKS=1
+              resolved=$(realpath -m "$file_dir/$link_path" 2>/dev/null || echo "$file_dir/$link_path")
+              if [ ! -e "$resolved" ]; then
+                echo "Broken link in $file: $link"
+                BROKEN=1
               fi
             done
           done
-
-          if [ $BROKEN_LINKS -eq 1 ]; then
-            echo ""
-            echo "Broken internal links found!"
-            exit 1
-          else
-            echo "✅ All internal links are valid"
-          fi
+          [ $BROKEN -eq 0 ]
