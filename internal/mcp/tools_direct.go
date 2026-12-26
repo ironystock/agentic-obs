@@ -197,9 +197,11 @@ func (s *Server) directToolSpecs() []registeredTool {
 					Icons:       BrandIcons(),
 					Meta:        mcpapps.ToolMeta(mcpapps.URIStatusDashboard),
 					Annotations: &mcpsdk.ToolAnnotations{
-						Title:         "OBS Broadcast Status",
-						ReadOnlyHint:  true,
-						OpenWorldHint: boolPtr(false),
+						Title:           "OBS Broadcast Status",
+						ReadOnlyHint:    true,
+						DestructiveHint: boolPtr(false),
+						IdempotentHint:  true,
+						OpenWorldHint:   boolPtr(false),
 					},
 				}, s.handleStatus)
 			},
@@ -216,7 +218,9 @@ func (s *Server) directToolSpecs() []registeredTool {
 					Meta:        mcpapps.ToolMeta(mcpapps.URIScenePreview),
 					Annotations: &mcpsdk.ToolAnnotations{
 						Title:           "OBS Scene Control",
+						ReadOnlyHint:    false,
 						DestructiveHint: boolPtr(true),
+						IdempotentHint:  false,
 						OpenWorldHint:   boolPtr(false),
 					},
 				}, s.handleScenes)
@@ -234,8 +238,9 @@ func (s *Server) directToolSpecs() []registeredTool {
 					Meta:        mcpapps.ToolMeta(mcpapps.URIAudioMixer),
 					Annotations: &mcpsdk.ToolAnnotations{
 						Title:           "OBS Audio Mixer",
+						ReadOnlyHint:    false,
 						DestructiveHint: boolPtr(false),
-						IdempotentHint:  true,
+						IdempotentHint:  false,
 						OpenWorldHint:   boolPtr(false),
 					},
 				}, s.handleAudio)
@@ -252,7 +257,9 @@ func (s *Server) directToolSpecs() []registeredTool {
 					Icons:       BrandIcons(),
 					Annotations: &mcpsdk.ToolAnnotations{
 						Title:           "OBS Live Stream",
+						ReadOnlyHint:    false,
 						DestructiveHint: boolPtr(true),
+						IdempotentHint:  false,
 						OpenWorldHint:   boolPtr(true),
 					},
 				}, s.handleStream)
@@ -269,7 +276,9 @@ func (s *Server) directToolSpecs() []registeredTool {
 					Icons:       BrandIcons(),
 					Annotations: &mcpsdk.ToolAnnotations{
 						Title:           "OBS Recording",
+						ReadOnlyHint:    false,
 						DestructiveHint: boolPtr(false),
+						IdempotentHint:  false,
 						OpenWorldHint:   boolPtr(false),
 					},
 				}, s.handleRecord)
@@ -286,7 +295,9 @@ func (s *Server) directToolSpecs() []registeredTool {
 					Icons:       BrandIcons(),
 					Annotations: &mcpsdk.ToolAnnotations{
 						Title:           "OBS Output Control",
+						ReadOnlyHint:    false,
 						DestructiveHint: boolPtr(false),
+						IdempotentHint:  false,
 						OpenWorldHint:   boolPtr(false),
 					},
 				}, s.handleOutputControl)
@@ -304,7 +315,9 @@ func (s *Server) directToolSpecs() []registeredTool {
 					Meta:        mcpapps.ToolMeta(mcpapps.URIScreenshotGallery),
 					Annotations: &mcpsdk.ToolAnnotations{
 						Title:           "OBS Visual Monitor",
-						DestructiveHint: boolPtr(false),
+						ReadOnlyHint:    false,
+						DestructiveHint: boolPtr(true),
+						IdempotentHint:  false,
 						OpenWorldHint:   boolPtr(false),
 					},
 				}, s.handleScreenshots)
@@ -321,7 +334,9 @@ func (s *Server) directToolSpecs() []registeredTool {
 					Icons:       BrandIcons(),
 					Annotations: &mcpsdk.ToolAnnotations{
 						Title:           "OBS Scene Presets",
+						ReadOnlyHint:    false,
 						DestructiveHint: boolPtr(true),
+						IdempotentHint:  false,
 						OpenWorldHint:   boolPtr(false),
 					},
 				}, s.handlePresets)
@@ -338,7 +353,9 @@ func (s *Server) directToolSpecs() []registeredTool {
 					Icons:       BrandIcons(),
 					Annotations: &mcpsdk.ToolAnnotations{
 						Title:           "OBS Automation Rules",
+						ReadOnlyHint:    false,
 						DestructiveHint: boolPtr(true),
+						IdempotentHint:  false,
 						OpenWorldHint:   boolPtr(false),
 					},
 				}, s.handleAutomation)
@@ -354,9 +371,11 @@ func (s *Server) directToolSpecs() []registeredTool {
 					Description: "List all OBS 30–33 canvases (main, vertical, custom) and their UUIDs for canvas-scoped scene management.",
 					Icons:       BrandIcons(),
 					Annotations: &mcpsdk.ToolAnnotations{
-						Title:         "OBS Canvases",
-						ReadOnlyHint:  true,
-						OpenWorldHint: boolPtr(false),
+						Title:           "OBS Canvases",
+						ReadOnlyHint:    true,
+						DestructiveHint: boolPtr(false),
+						IdempotentHint:  true,
+						OpenWorldHint:   boolPtr(false),
 					},
 				}, s.handleCanvases)
 			},
