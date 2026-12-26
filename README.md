@@ -2,6 +2,8 @@
 
 # Run OBS Studio from a prompt
 
+[![M8ven Score](https://m8ven.ai/badge/mcp/ironystock/agentic-obs)](https://m8ven.ai/mcp/ironystock/agentic-obs?s=readme)
+
 **agentic-obs** connects your AI client to OBS Studio through a local Model Context Protocol (MCP) server. Use it on a single laptop or control a streaming PC from your gaming rig.
 
 > “What’s on air? Show me a frame of the current scene and list the muted inputs. Leave everything as it is.”
