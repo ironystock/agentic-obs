@@ -42,9 +42,11 @@ func (s *Server) codeModeToolSpecs() []registeredTool {
 					Description: "Search all ~140+ obs-websocket v5.7+ requests (scene items, transforms, filters, media inputs, video settings, profiles, deinterlace, canvases, vendor plugins) and agentic-obs helpers to discover exact signatures for obs_execute.",
 					Icons:       BrandIcons(),
 					Annotations: &mcpsdk.ToolAnnotations{
-						Title:         "Search OBS API Catalog",
-						ReadOnlyHint:  true,
-						OpenWorldHint: boolPtr(false),
+						Title:           "Search OBS API Catalog",
+						ReadOnlyHint:    true,
+						DestructiveHint: boolPtr(false),
+						IdempotentHint:  true,
+						OpenWorldHint:   boolPtr(false),
 					},
 				}, s.handleCodeModeSearch)
 			},
@@ -60,7 +62,9 @@ func (s *Server) codeModeToolSpecs() []registeredTool {
 					Icons:       BrandIcons(),
 					Annotations: &mcpsdk.ToolAnnotations{
 						Title:           "Execute OBS Script",
+						ReadOnlyHint:    false,
 						DestructiveHint: boolPtr(true),
+						IdempotentHint:  false,
 						OpenWorldHint:   boolPtr(false),
 					},
 				}, s.handleCodeModeExecute)

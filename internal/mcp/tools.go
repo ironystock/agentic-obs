@@ -226,9 +226,11 @@ func (s *Server) metaToolSpecs() []registeredTool {
 					Description: "Inspect or dynamically toggle OBS tool groups and switch between hybrid, code, and direct tool profiles (emits tools/list_changed).",
 					Icons:       BrandIcons(),
 					Annotations: &mcpsdk.ToolAnnotations{
-						Title:          "Manage Tool Groups",
-						IdempotentHint: true,
-						OpenWorldHint:  boolPtr(false),
+						Title:           "Manage Tool Groups",
+						ReadOnlyHint:    false,
+						DestructiveHint: boolPtr(false),
+						IdempotentHint:  true,
+						OpenWorldHint:   boolPtr(false),
 					},
 				}, s.handleToolGroups)
 			},
@@ -243,9 +245,11 @@ func (s *Server) metaToolSpecs() []registeredTool {
 					Description: "Get guidance on agentic-obs v2 tools, Code Mode scripting, MCP Apps, Skills over MCP, Tasks, and multi-instance OBS setups.",
 					Icons:       BrandIcons(),
 					Annotations: &mcpsdk.ToolAnnotations{
-						Title:         "OBS Help",
-						ReadOnlyHint:  true,
-						OpenWorldHint: boolPtr(false),
+						Title:           "OBS Help",
+						ReadOnlyHint:    true,
+						DestructiveHint: boolPtr(false),
+						IdempotentHint:  true,
+						OpenWorldHint:   boolPtr(false),
 					},
 				}, s.handleHelp)
 			},
